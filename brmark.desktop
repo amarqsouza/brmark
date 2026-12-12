@@ -1,0 +1,20 @@
+[Desktop Entry]
+Categories=Development;TextEditor;
+Comment[pt_BR]=Editor Markdown bidirecional (WYSIWYG)
+Comment=Editor Markdown bidirecional (WYSIWYG)
+Exec=brmark %f
+GenericName[pt_BR]=Editor Markdown
+GenericName=Editor Markdown
+Icon=brmark
+Keywords=markdown;editor;wysiwyg;texto;
+MimeType=text/plain;text/markdown;text/markdown;
+Name[pt_BR]=BrMark
+Name=BrMark
+Path=
+StartupNotify=true
+Terminal=false
+TerminalOptions=
+Type=Application
+Version=1.0
+X-KDE-SubstituteUID=false
+X-KDE-Username=

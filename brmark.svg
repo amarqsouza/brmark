@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <circle cx="64" cy="64" r="60" fill="#2b579a"/>
+  <circle cx="64" cy="64" r="52" fill="#ffffff"/>
+  <!-- "M" estilizada do Markdown -->
+  <g fill="#2b579a">
+    <rect x="30" y="44" width="9" height="40"/>
+    <rect x="58" y="44" width="9" height="40"/>
+    <polygon points="39,44 48.5,66 58,44 58,58 48.5,76 39,58"/>
+  </g>
+  <!-- Seta para baixo (download/markdown) -->
+  <g fill="#2b579a">
+    <rect x="80" y="44" width="9" height="26"/>
+    <polygon points="72,66 97,66 84.5,84"/>
+  </g>
+</svg>
