@@ -14,6 +14,7 @@ Licença: GPL v3
 
 import bisect
 import filecmp
+import functools
 import itertools
 import math
 import os
@@ -30,6 +31,14 @@ import markdown
 from bs4 import BeautifulSoup, NavigableString
 from markdown.inlinepatterns import SimpleTagInlineProcessor
 from markdownify import MarkdownConverter
+
+try:  # realce de código (opcional: sem o Pygments, os blocos ficam sem cores)
+    from pygments.lexers import get_lexer_by_name, get_lexer_for_filename
+    from pygments.token import STANDARD_TYPES, Token
+    from pygments.util import ClassNotFound
+except ImportError:
+    get_lexer_by_name = get_lexer_for_filename = Token = None
+    STANDARD_TYPES, ClassNotFound = {}, Exception
 from PyQt6.QtCore import (
     QBuffer,
     QByteArray,
@@ -40,6 +49,8 @@ from PyQt6.QtCore import (
     QLineF,
     QLocale,
     QMarginsF,
+    QMimeData,
+    QPoint,
     QPointF,
     QRectF,
     QSettings,
@@ -61,6 +72,7 @@ from PyQt6.QtGui import (
     QDesktopServices,
     QFont,
     QFontDatabase,
+    QFontMetricsF,
     QIcon,
     QIconEngine,
     QImage,
@@ -89,6 +101,8 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtWidgets import (
     QApplication,
+    QComboBox,
+    QCompleter,
     QDialog,
     QDialogButtonBox,
     QFileDialog,
@@ -547,15 +561,22 @@ def duotone_icon(name):
 # ---------------------------------------------------------------------- #
 # Tabelas: conversão entre HTML e Markdown
 # ---------------------------------------------------------------------- #
-def new_markdown():
+def new_markdown(highlight=False):
     """Cria o conversor Markdown -> HTML usado pelo editor.
 
     Tabelas só com cabeçalho são válidas no Markdown (GFM), mas a extensão
     ``tables`` acrescenta uma linha vazia ao corpo delas, o que faria uma
     tabela de uma linha ganhar uma linha extra a cada troca de aba. Essa linha
     é desativada aqui (se a biblioteca não tiver o método, nada muda).
+
+    ``highlight``: blocos de código coloridos pelo Pygments (classes CSS de
+    ``code_highlight_css``); usado ao exportar HTML.
     """
-    md = markdown.Markdown(extensions=MD_EXTENSIONS)
+    extensions, configs = list(MD_EXTENSIONS), {}
+    if highlight and code_highlighting_available():
+        extensions.append("codehilite")
+        configs["codehilite"] = {"css_class": "codehilite", "guess_lang": False}
+    md = markdown.Markdown(extensions=extensions, extension_configs=configs)
     md.inlinePatterns.register(SimpleTagInlineProcessor(_STRIKE_PATTERN, "s"), "brmark_strike", 55)
     # "\~" e "\<" também são escapes válidos (o BrMark os grava para que um
     # "~~" ou uma "<tag>" digitados continuem texto ao reabrir o arquivo).
@@ -584,6 +605,8 @@ class BrMarkConverter(MarkdownConverter):
         options.setdefault("bullets", "-")
         # Imagens em títulos e células continuam imagens (não só o texto alt).
         options.setdefault("keep_inline_images_in", ["h1", "h2", "h3", "h4", "h5", "h6", "td", "th"])
+        # Linguagem do bloco de código (```python), marcada por annotate_code_html.
+        options.setdefault("code_language_callback", lambda pre: pre.get("data-brmark-lang") or None)
         super().__init__(**options)
 
     def escape(self, text, *args, **kwargs):
@@ -894,8 +917,12 @@ def _is_quote(block_format):
 def _clean_block_format(old, in_list):
     """Parágrafo só com título, lista/tarefa, código, citação e linha horizontal."""
     clean = QTextBlockFormat()
-    clean.setTopMargin(min(max(old.topMargin(), 0.0), _MAX_PARAGRAPH_SPACING))
-    clean.setBottomMargin(min(max(old.bottomMargin(), 0.0), _MAX_PARAGRAPH_SPACING))
+    # Margem ausente vale 0: só é gravada se existir (assim um parágrafo que
+    # já está limpo não é reescrito, o que refaria o layout dele).
+    if old.hasProperty(QTextFormat.Property.BlockTopMargin):
+        clean.setTopMargin(min(max(old.topMargin(), 0.0), _MAX_PARAGRAPH_SPACING))
+    if old.hasProperty(QTextFormat.Property.BlockBottomMargin):
+        clean.setBottomMargin(min(max(old.bottomMargin(), 0.0), _MAX_PARAGRAPH_SPACING))
     if old.headingLevel():
         clean.setHeadingLevel(old.headingLevel())
     if in_list:
@@ -904,6 +931,10 @@ def _clean_block_format(old, in_list):
             clean.setMarker(old.marker())
     if old.nonBreakableLines():
         clean.setNonBreakableLines(True)
+        # Linguagem e identidade do bloco de código (ver apply_code_marks).
+        for prop in (CODE_LANGUAGE_PROPERTY, CODE_BLOCK_ID_PROPERTY):
+            if old.hasProperty(prop):
+                clean.setProperty(prop, old.property(prop))
     if _is_quote(old):
         clean.setLeftMargin(QUOTE_MARGIN)
         clean.setRightMargin(QUOTE_MARGIN)
@@ -1372,7 +1403,7 @@ def _rebase_relative_urls(body, source_dir, target_dir):
 
 def markdown_to_export_html(markdown_text, title, source_dir=None, target_dir=None):
     """Página HTML completa (com estilo) a partir do Markdown do documento."""
-    body = new_markdown().convert(markdown_text)
+    body = new_markdown(highlight=True).convert(markdown_text)
     # Tarefas: caixas de seleção clicáveis no navegador (a marcação feita na
     # página não volta para o arquivo).
     body = _TASK_UNCHECKED_RE.sub(r'<li class="task">\1<input type="checkbox"> ', body)
@@ -1385,7 +1416,7 @@ def markdown_to_export_html(markdown_text, title, source_dir=None, target_dir=No
         '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
         f'<meta name="generator" content="{APP_NAME} {APP_VERSION}">\n'
         f"<title>{escape_html(title)}</title>\n"
-        f"<style>\n{EXPORT_CSS}</style>\n</head>\n<body>\n<main>\n"
+        f"<style>\n{EXPORT_CSS}{code_highlight_css()}</style>\n</head>\n<body>\n<main>\n"
         f"{body}\n</main>\n</body>\n</html>\n"
     )
 
@@ -1414,6 +1445,11 @@ def export_pdf(document, path, title):
     copy.setBaseUrl(document.baseUrl())  # imagens com caminho relativo
     copy.setDocumentMargin(0)
     copy.setPageSize(QSizeF(width, height))
+    # Blocos de código: cores para papel branco e o mesmo fundo do editor.
+    highlighter = CodeBlockHighlighter(copy, paper=True)
+    highlighter.rehighlight()
+    code_rects = code_block_rects(copy, copy.begin(), math.inf, width, page_height=height)
+    code_fill, code_border = code_background_colors(QColor(Qt.GlobalColor.white), QColor(Qt.GlobalColor.black))
 
     # Texto preto (o tema do editor pode ser escuro); links e o resto mantêm
     # as próprias cores.
@@ -1434,6 +1470,9 @@ def export_pdf(document, path, title):
             context = QAbstractTextDocumentLayout.PaintContext()
             context.clip = QRectF(0, top, width, height)
             context.palette = palette
+            # O fundo dos blocos de código passa 4 px das laterais do texto.
+            painter.setClipRect(context.clip.adjusted(-8, 0, 8, 0))
+            paint_code_backgrounds(painter, code_rects, code_fill, code_border)
             painter.setClipRect(context.clip)
             copy.documentLayout().draw(painter, context)
             painter.restore()
@@ -1639,7 +1678,7 @@ _AUTO_INLINE_RULES = {
     ")": [(re.compile(r"(?<![!\\])\[([^\]]+)\]\(([^()\s]+)\)$"), "link", 1)],
 }
 # Regras de Enter: a linha inteira é a marca.
-_AUTO_CODE_FENCE_RE = re.compile(r"(```|~~~)[^`\s]*")
+_AUTO_CODE_FENCE_RE = re.compile(r"(?:```|~~~)([^`\s]*)")
 _AUTO_RULER_RE = re.compile(r"([-*_])(?:\s*\1){2,}")
 _AUTO_TABLE_ROW_RE = re.compile(r"\|(.+)\|")
 
@@ -1690,7 +1729,10 @@ class MarkdownHighlighter(QSyntaxHighlighter):
     É só exibição: as marcas continuam visíveis e o texto não muda (o arquivo
     salvo, a cópia e o "desfazer" não têm nenhum rastro das cores). As cores
     vêm do tema; ``update_colors`` + ``rehighlight`` refazem após trocar o
-    tema. Blocos de código (```) usam o estado de cada linha do Qt.
+    tema. Blocos de código (```) usam o estado de cada linha do Qt: os dois
+    bits de baixo dizem se a linha está numa cerca (``` ou ~~~); os de cima,
+    na cerca de abertura, resumem a linguagem e, no código, as cores das
+    linhas seguintes (o código é colorido pelo Pygments, como na aba Visual).
     """
 
     NORMAL, IN_BACKTICKS, IN_TILDES = 0, 1, 2
@@ -1702,6 +1744,8 @@ class MarkdownHighlighter(QSyntaxHighlighter):
     def __init__(self, document):
         super().__init__(document)
         self._formats = {}
+        self._fence = None  # cache do código da última cerca lida (_CodeGroup)
+        self._too_big = None
         self.update_colors()
 
     def update_colors(self):
@@ -1716,7 +1760,9 @@ class MarkdownHighlighter(QSyntaxHighlighter):
         self._code_background = QColor(128, 128, 128, 38)
         self._dim = _mix(text, base, 0.5)
         self._quote = _mix(text, base, 0.75)
+        self._token_formats = code_token_formats(base, text)
         self._formats.clear()
+        self._fence = None
 
     def _format(self, flags):
         fmt = self._formats.get(flags)
@@ -1758,21 +1804,36 @@ class MarkdownHighlighter(QSyntaxHighlighter):
                 flags[i] |= flag
 
         state = self.previousBlockState()
+        kind = state & 3 if state > 0 else self.NORMAL
         fence = _HL_FENCE_RE.match(text)
-        if state in (self.IN_BACKTICKS, self.IN_TILDES):
-            fence_char = "`" if state == self.IN_BACKTICKS else "~"
+        if kind in (self.IN_BACKTICKS, self.IN_TILDES):
+            fence_char = "`" if kind == self.IN_BACKTICKS else "~"
             if fence and fence.group(1)[0] == fence_char and not text[fence.end():].strip():
                 mark(0, len(text), self.CODE_BLOCK | self.DIM)  # cerca de fechamento
                 self.setCurrentBlockState(self.NORMAL)
+                self._apply(text, flags)
             else:
-                mark(0, len(text), self.CODE_BLOCK)
-                self.setCurrentBlockState(state)
-            self._apply(text, flags)
+                # Cerca com linguagem conhecida: cores do Pygments sobre a cor
+                # normal do texto (como no Kate); sem linguagem, a cor de código.
+                block = self.currentBlock()
+                group = self._fenced_group(block, text, fence_char)
+                summary = 0
+                if group is None:
+                    mark(0, len(text), self.CODE_BLOCK)
+                    self._apply(text, flags)
+                else:
+                    index = block.blockNumber() - group.first
+                    for start, size, category in group.ranges[index]:
+                        self.setFormat(start, size, self._token_formats[category])
+                    summary = group.states[index]
+                self.setCurrentBlockState(kind | (summary << 2))
             return
         if fence:
             mark(0, len(text), self.CODE_BLOCK | self.DIM)  # cerca de abertura (e linguagem)
+            language = clean_code_language(text[fence.end():])
             self.setCurrentBlockState(
-                self.IN_BACKTICKS if fence.group(1)[0] == "`" else self.IN_TILDES
+                (self.IN_BACKTICKS if fence.group(1)[0] == "`" else self.IN_TILDES)
+                | ((hash(language) & 0x0FFFFFFF) << 2)
             )
             self._apply(text, flags)
             return
@@ -1852,6 +1913,58 @@ class MarkdownHighlighter(QSyntaxHighlighter):
                     flags[i] |= self.DIM
         self._apply(text, flags)
 
+    def _fenced_group(self, block, text, fence_char):
+        """O código da cerca de ``block`` lido pelo Pygments (com cache)."""
+        number = block.blockNumber()
+        group = self._fence
+        if group is not None:
+            index = number - group.first
+            if 0 <= index < len(group.lines) and group.lines[index] == text:
+                opening = self.document().findBlockByNumber(group.first - 1)
+                if opening.text() == group.key:
+                    return group
+        revision = self.document().revision()
+        if self._too_big == (revision, number - 1):
+            # A linha anterior já era de uma cerca grande demais: esta também.
+            self._too_big = (revision, number)
+            return None
+
+        def inside(candidate):  # a linha anterior a ``candidate`` está na cerca
+            previous = candidate.previous()
+            state = previous.userState() if previous.isValid() else -1
+            return state > 0 and state & 3 != self.NORMAL
+
+        # Sobe até a 1ª linha de código (as anteriores já foram coloridas e
+        # têm o estado em dia); a linha antes dela é a cerca de abertura.
+        first, size = block, 1
+        while first.previous().isValid() and inside(first.previous()):
+            first = first.previous()
+            size += 1
+            if size > CODE_HIGHLIGHT_MAX_LINES:
+                self._too_big = (revision, number)
+                return None
+        opening = first.previous()
+        fence = _HL_FENCE_RE.match(opening.text()) if opening.isValid() else None
+        lexer = code_lexer(clean_code_language(opening.text()[fence.end():])) if fence else None
+        if lexer is None:
+            return None
+        lines, current = [], first
+        while current.isValid():
+            line = current.text()
+            closing = _HL_FENCE_RE.match(line)
+            if closing and closing.group(1)[0] == fence_char and not line[closing.end():].strip():
+                break
+            lines.append(line)
+            if len(lines) > CODE_HIGHLIGHT_MAX_LINES:
+                self._too_big = (revision, number)
+                return None
+            current = current.next()
+        lexed = lex_code_lines(lexer, lines)
+        if lexed is None:
+            return None
+        self._fence = _CodeGroup(first.blockNumber(), lines, opening.text(), *lexed)
+        return self._fence
+
     def _apply(self, text, flags):
         """Aplica as marcações em trechos (posições do Qt são em UTF-16)."""
         offsets = None
@@ -1869,6 +1982,591 @@ class MarkdownHighlighter(QSyntaxHighlighter):
                     start = offsets[position]
                     self.setFormat(start, offsets[position + length] - start, self._format(value))
             position += length
+
+
+# ---------------------------------------------------------------------- #
+# Blocos de código: linguagem (```python) e realce de sintaxe (Pygments)
+# ---------------------------------------------------------------------- #
+# Na aba Visual, cada parágrafo de um bloco de código guarda no próprio
+# formato a linguagem e a identidade do bloco (assim dois blocos vizinhos
+# continuam separados ao salvar). As cores são só exibição
+# (QSyntaxHighlighter): não entram no arquivo, na cópia nem no "desfazer".
+CODE_LANGUAGE_PROPERTY = QTextFormat.Property.UserProperty + 1
+CODE_BLOCK_ID_PROPERTY = QTextFormat.Property.UserProperty + 2
+# Acima disso o bloco fica sem cores: o Pygments relê o bloco inteiro a cada
+# tecla (1000 linhas levam ~60 ms).
+CODE_HIGHLIGHT_MAX_LINES = 1000
+CODE_HIGHLIGHT_MAX_CHARS = 200_000
+# Sugestões do diálogo "Linguagem do bloco de código" (aceita qualquer nome).
+COMMON_CODE_LANGUAGES = [
+    "bash", "c", "cpp", "csharp", "css", "diff", "dockerfile", "go", "html", "ini",
+    "java", "javascript", "json", "kotlin", "lua", "makefile", "markdown", "perl",
+    "php", "powershell", "python", "ruby", "rust", "sql", "swift", "toml",
+    "typescript", "xml", "yaml",
+]
+_code_block_ids = itertools.count(1)
+# O que vale depois da cerca ``` (o mesmo que o Python-Markdown aceita).
+_CODE_LANGUAGE_RE = re.compile(r"[\w#+-][\w#.+-]*")
+_PRE_CODE_RE = re.compile(r"<pre\b[^>]*>(\s*<code\b[^>]*>)?", re.IGNORECASE)
+_CODE_CLASS_LANGUAGE_RE = re.compile(r"""class\s*=\s*["'][^"']*?\blanguage-([^\s"']+)""")
+_PRE_TAG_RE = re.compile(r"<pre\b[^>]*>")
+_PRE_MARK_RE = re.compile(
+    r'<pre\b[^>]*?-qt-user-state:\s*(\d+)[^>]*?\bdata-brmark-code="(\d+)"[^>]*?\bdata-brmark-lang="([^"]*)"'
+)
+_QT_USER_STATE_RE = re.compile(r"\s*-qt-user-state:\s*-?\d+;?")
+
+
+def clean_code_language(text):
+    """Nome da linguagem como vai depois da cerca ``` (ex.: python, c++)."""
+    match = _CODE_LANGUAGE_RE.search(text or "")
+    return match.group(0) if match else ""
+
+
+def code_language(block_format):
+    return block_format.stringProperty(CODE_LANGUAGE_PROPERTY)
+
+
+def code_block_id(block_format):
+    return block_format.intProperty(CODE_BLOCK_ID_PROPERTY)
+
+
+def new_code_block_id():
+    return next(_code_block_ids)
+
+
+def _in_code_block(block, code_id):
+    return (
+        block.isValid()
+        and block.blockFormat().nonBreakableLines()
+        and code_block_id(block.blockFormat()) == code_id
+    )
+
+
+def code_block_range(block, limit=None):
+    """(primeiro, último) parágrafo do bloco de código de ``block``.
+
+    Com ``limit``, devolve None se o bloco tiver mais parágrafos que isso.
+    """
+    code_id = code_block_id(block.blockFormat())
+    first = last = block
+    size = 1
+    while _in_code_block(first.previous(), code_id):
+        first = first.previous()
+        size += 1
+        if limit is not None and size > limit:
+            return None
+    while _in_code_block(last.next(), code_id):
+        last = last.next()
+        size += 1
+        if limit is not None and size > limit:
+            return None
+    return first, last
+
+
+def mark_code_blocks(html):
+    """HTML do Python-Markdown -> cada <pre> marcado para ``apply_code_marks``.
+
+    O leitor de HTML do Qt descarta a classe ``language-xxx``: a linguagem vai
+    num atributo lido pelo BrMark, e o número do bloco no estado de parágrafo
+    (``-qt-user-state``), que o Qt guarda no 1º parágrafo de cada <pre> (os
+    demais parágrafos do <pre> seguem o 1º). A quebra de linha que o
+    Python-Markdown deixa antes de </code> viraria uma linha vazia a mais no
+    fim do bloco.
+    """
+    html = re.sub(r"\n(</code>\s*</pre>)", r"\1", html)
+    numbers = itertools.count()
+
+    def marked(match):
+        found = _CODE_CLASS_LANGUAGE_RE.search(match.group(0))
+        language = clean_code_language(found.group(1)) if found else ""
+        number = next(numbers)
+        return (
+            f'<pre style="-qt-user-state:{number}" data-brmark-code="{number}" '
+            f'data-brmark-lang="{language}">' + (match.group(1) or "")
+        )
+
+    return _PRE_CODE_RE.sub(marked, html)
+
+
+def apply_code_marks(document, html=""):
+    """Depois do setHtml: linguagem e identidade de cada bloco de código.
+
+    Cada <pre> marcado (``mark_code_blocks`` ou a cópia do próprio BrMark)
+    traz no estado do seu 1º parágrafo o número da marca, com o bloco e a
+    linguagem; os parágrafos seguintes sem marca continuam o bloco anterior.
+    Blocos sem marca (colados de outros programas) ganham identidade nova.
+
+    Na cópia, cada linha de código é marcada: o HTML que o próprio Qt
+    exporta ("qrichtext") volta sem o formato de código ao ser lido de novo
+    (o leitor do Qt ignora o <pre> nesse modo), e a marca o restaura.
+    """
+    found = {int(n): (int(code), language) for n, code, language in _PRE_MARK_RE.findall(html)}
+    ids, marks, code_id, language, previous_code = {}, [], 0, "", False
+    for block in _iter_blocks(document):
+        state = block.userState()
+        if state != -1:
+            block.setUserState(-1)  # o estado é do realce de sintaxe
+        fmt = block.blockFormat()
+        if state in found:
+            number, language = found[state]
+            if number not in ids:
+                ids[number] = new_code_block_id()
+            code_id = ids[number]
+        elif not fmt.nonBreakableLines():
+            previous_code = False
+            continue
+        elif not previous_code:
+            code_id, language = new_code_block_id(), code_language(fmt)
+        if previous_code and marks and marks[-1][2] == code_id:
+            marks[-1][1] = block.position()  # mesmo bloco: estende a faixa
+        else:
+            marks.append([block.position(), block.position(), code_id, language])
+        previous_code = True
+    # Um passo por bloco de código (não por linha): o Qt refaz o layout a
+    # cada mudança de formato.
+    cursor = QTextCursor(document)
+    for first, last, code_id, language in marks:
+        _select(cursor, first, last)
+        fmt = QTextBlockFormat()
+        fmt.setNonBreakableLines(True)
+        fmt.setProperty(CODE_BLOCK_ID_PROPERTY, code_id)
+        if language:
+            fmt.setProperty(CODE_LANGUAGE_PROPERTY, language)
+        cursor.mergeBlockFormat(fmt)
+
+
+def code_block_marks(first_block, last_block=None):
+    """(linguagem, nº do bloco) de cada parágrafo de código, em ordem."""
+    marks, number, previous = [], -1, None
+    block = first_block
+    while block.isValid():
+        fmt = block.blockFormat()
+        if fmt.nonBreakableLines():
+            code_id = code_block_id(fmt)
+            if previous is None or code_id != previous:
+                number += 1
+            marks.append((code_language(fmt), number))
+            previous = code_id
+        else:
+            previous = None
+        if block == last_block:
+            break
+        block = block.next()
+    return marks
+
+
+def annotate_code_html(html, marks):
+    """Marca cada <pre> do HTML exportado pelo Qt com o bloco e a linguagem.
+
+    O Qt exporta um <pre> por parágrafo de código, na ordem do documento
+    (``marks`` vem de ``code_block_marks``). Ao salvar, os atributos dizem
+    quais linhas formam cada bloco e a linguagem da cerca; ao copiar, cada
+    linha também leva o número da marca no ``-qt-user-state``, lido na
+    colagem (``apply_code_marks``). Se a contagem não bater, o HTML fica
+    como está.
+    """
+    tags = list(_PRE_TAG_RE.finditer(html))
+    if not marks or len(tags) != len(marks):
+        return html
+    parts, end = [], 0
+    for line, (match, (language, number)) in enumerate(zip(tags, marks)):
+        tag = _QT_USER_STATE_RE.sub("", match.group(0))
+        if 'style="' in tag:
+            tag = tag.replace('style="', f'style="-qt-user-state:{line}; ', 1)
+        else:
+            tag = tag[:-1] + f' style="-qt-user-state:{line};">'
+        tag = tag[:-1] + f' data-brmark-code="{number}" data-brmark-lang="{language}">'
+        parts += [html[end:match.start()], tag]
+        end = match.end()
+    parts.append(html[end:])
+    return "".join(parts)
+
+
+def code_highlighting_available():
+    return get_lexer_by_name is not None
+
+
+@functools.lru_cache(maxsize=128)
+def code_lexer(language):
+    """Lexer do Pygments para o nome da cerca (ou extensão: yml, rs), ou None.
+
+    "text" (texto simples) não tem cores: conta como sem lexer.
+    """
+    if not language or not code_highlighting_available():
+        return None
+    name = language.lower()
+    for find in (
+        lambda: get_lexer_by_name(name),
+        lambda: get_lexer_for_filename("code." + name),
+    ):
+        try:
+            lexer = find()
+        except ClassNotFound:
+            continue
+        return None if "text" in lexer.aliases else lexer
+    return None
+
+
+# Categorias de cor: (tema escuro, tema claro, contraste mínimo com o fundo).
+_CODE_CATEGORY_COLORS = {
+    "keyword": ("#c678dd", "#a626a4", 4.5),
+    "type": ("#e5c07b", "#c18401", 4.5),
+    "builtin": ("#56b6c2", "#0184bc", 4.5),
+    "function": ("#61afef", "#4078f2", 4.5),
+    "string": ("#98c379", "#50a14f", 4.5),
+    "escape": ("#56b6c2", "#0184bc", 4.5),
+    "constant": ("#d19a66", "#986801", 4.5),
+    "comment": ("#7f848e", "#a0a1a7", 3.0),
+    "tag": ("#e06c75", "#e45649", 4.5),
+    "attribute": ("#d19a66", "#986801", 4.5),
+    "variable": ("#e06c75", "#e45649", 4.5),
+    "deleted": ("#e06c75", "#e45649", 4.5),
+    "inserted": ("#98c379", "#50a14f", 4.5),
+    "heading": ("#61afef", "#4078f2", 4.5),
+}
+_TOKEN_CATEGORIES = {}
+if Token is not None:
+    _TOKEN_CATEGORIES = {
+        Token.Comment: "comment",
+        Token.Comment.Preproc: "keyword",
+        Token.Comment.PreprocFile: "string",
+        Token.Keyword: "keyword",
+        Token.Keyword.Constant: "constant",
+        Token.Keyword.Type: "type",
+        Token.Operator.Word: "keyword",
+        Token.Name.Builtin: "builtin",
+        Token.Name.Builtin.Pseudo: "builtin",
+        Token.Name.Class: "type",
+        Token.Name.Exception: "type",
+        Token.Name.Namespace: "type",
+        Token.Name.Function: "function",
+        Token.Name.Decorator: "function",
+        Token.Name.Label: "function",
+        Token.Name.Tag: "tag",
+        Token.Name.Attribute: "attribute",
+        Token.Name.Variable: "variable",
+        Token.Name.Constant: "constant",
+        Token.Name.Entity: "constant",
+        Token.Literal.String: "string",
+        Token.Literal.String.Escape: "escape",
+        Token.Literal.String.Interpol: "escape",
+        Token.Literal.Number: "constant",
+        Token.Generic.Deleted: "deleted",
+        Token.Generic.Inserted: "inserted",
+        Token.Generic.Heading: "heading",
+        Token.Generic.Subheading: "heading",
+        Token.Generic.Prompt: "comment",
+    }
+
+
+@functools.lru_cache(maxsize=None)
+def token_category(token):
+    """Categoria de cor de um tipo de token do Pygments (ou None: cor do texto)."""
+    while token is not None:
+        category = _TOKEN_CATEGORIES.get(token)
+        if category:
+            return category
+        token = token.parent
+    return None
+
+
+def code_token_colors(base, text):
+    """Cor de cada categoria, legível sobre ``base`` (tema claro ou escuro)."""
+    dark = _relative_luminance(base) < 0.4
+    return {
+        category: _readable(QColor(on_dark if dark else on_light), base, text, minimum)
+        for category, (on_dark, on_light, minimum) in _CODE_CATEGORY_COLORS.items()
+    }
+
+
+def code_token_formats(base, text):
+    formats = {}
+    for category, color in code_token_colors(base, text).items():
+        fmt = QTextCharFormat()
+        fmt.setForeground(color)
+        if category == "comment":
+            fmt.setFontItalic(True)
+        elif category == "heading":
+            fmt.setFontWeight(QFont.Weight.Bold)
+        formats[category] = fmt
+    return formats
+
+
+def code_highlight_css():
+    """CSS das cores do código no HTML exportado (as mesmas do editor)."""
+    if not code_highlighting_available():
+        return ""
+    selectors = {}
+    for token, short in STANDARD_TYPES.items():
+        category = token_category(token) if short else None
+        if category:
+            selectors.setdefault(category, []).append(f".codehilite .{short}")
+
+    def rules(colors):
+        lines = []
+        for category in sorted(selectors):
+            extra = {"comment": " font-style: italic;", "heading": " font-weight: bold;"}.get(category, "")
+            lines.append(f"{', '.join(selectors[category])} {{ color: {colors[category].name()};{extra} }}")
+        return "\n".join(lines)
+
+    light = rules(code_token_colors(QColor("#ffffff"), QColor("#1f2328")))
+    dark = rules(code_token_colors(QColor("#141618"), QColor("#e6e6e6")))
+    return (
+        f"{light}\n@media (prefers-color-scheme: dark) {{\n{dark}\n}}\n"
+        f"@media print {{\n{light}\n}}\n"
+    )
+
+
+def _utf16_offsets(text):
+    """Posição em UTF-16 de cada caractere (+ o fim), se houver emoji etc."""
+    if text.isascii() or all(ord(char) <= 0xFFFF for char in text):
+        return None
+    offsets = [0]
+    for char in text:
+        offsets.append(offsets[-1] + (2 if ord(char) > 0xFFFF else 1))
+    return offsets
+
+
+def lex_code_lines(lexer, lines):
+    """Faixas coloridas de cada linha e o "estado" de cada linha, ou None.
+
+    O bloco é lido inteiro (textos e comentários de várias linhas ficam
+    certos). Faixas: (início, tamanho, categoria), em UTF-16 como o Qt. O
+    estado de cada linha resume as cores das linhas seguintes do bloco: se
+    uma edição muda o que vem depois (ex.: abrir um texto de várias linhas),
+    o estado muda e o Qt recolore as linhas de baixo.
+    """
+    text = "\n".join(lines) + "\n"
+    if len(text) > CODE_HIGHLIGHT_MAX_CHARS:
+        return None
+    starts, position = [], 0
+    for line in lines:
+        starts.append(position)
+        position += len(line) + 1
+    ranges = [[] for _ in lines]
+    try:
+        for index, token, value in lexer.get_tokens_unprocessed(text):
+            category = token_category(token)
+            end = index + len(value)
+            while category and index < end:
+                row = bisect.bisect_right(starts, index) - 1
+                line_end = starts[row] + len(lines[row])
+                if index >= line_end:  # a quebra de linha entre duas linhas
+                    index = line_end + 1
+                    continue
+                stop = min(end, line_end)
+                ranges[row].append((index - starts[row], stop - index, category))
+                index = stop
+    except Exception:  # um lexer com defeito não pode derrubar o editor
+        return None
+    for row, line in enumerate(lines):
+        offsets = _utf16_offsets(line) if ranges[row] else None
+        if offsets is not None:
+            ranges[row] = [
+                (offsets[start], offsets[start + size] - offsets[start], category)
+                for start, size, category in ranges[row]
+            ]
+    states, summary = [0] * len(lines), 1
+    for row in range(len(lines) - 1, -1, -1):
+        states[row] = summary & 0x0FFFFFFF
+        summary = hash((tuple(ranges[row]), summary))
+    return ranges, states
+
+
+class _CodeGroup:
+    """Cache do último bloco de código lido pelo Pygments."""
+
+    __slots__ = ("first", "lines", "key", "ranges", "states")
+
+    def __init__(self, first, lines, key, ranges, states):
+        self.first, self.lines, self.key = first, lines, key
+        self.ranges, self.states = ranges, states
+
+    def line(self, number, text, key):
+        """Índice da linha no cache, se ele ainda vale para ela; senão None."""
+        index = number - self.first
+        if key == self.key and 0 <= index < len(self.lines) and self.lines[index] == text:
+            return index
+        return None
+
+
+class CodeBlockHighlighter(QSyntaxHighlighter):
+    """Colore os blocos de código da aba Visual conforme a linguagem.
+
+    Só exibição: o documento não muda. ``paper``: cores para papel branco
+    (exportar PDF). ``suspended``: nada é feito enquanto o documento é
+    montado (``set_html_document`` recolore tudo uma vez no fim).
+    """
+
+    def __init__(self, document, paper=False):
+        super().__init__(document)
+        self.paper = paper
+        self.suspended = False
+        self._group = None
+        # Último bloco grande demais para colorir: (chave, revisão do documento).
+        # Evita medir o bloco de novo a cada linha dele até a próxima edição.
+        self._too_big = None
+        self._formats = {}
+        self.update_colors()
+
+    def update_colors(self):
+        if self.paper:
+            base, text = QColor(Qt.GlobalColor.white), QColor(Qt.GlobalColor.black)
+        else:
+            palette = QApplication.palette()
+            base = palette.color(QPalette.ColorRole.Base)
+            text = palette.color(QPalette.ColorRole.Text)
+        self._formats = code_token_formats(base, text)
+        self._group = None
+
+    def highlightBlock(self, text):
+        if self.suspended:
+            # Sem cores e sem mexer no estado do parágrafo: durante a montagem
+            # ele ainda marca o início de cada bloco (apply_code_marks).
+            return
+        block = self.currentBlock()
+        fmt = block.blockFormat()
+        group = None
+        if fmt.nonBreakableLines():
+            group = self._group_of(block, text, fmt)
+        elif self._group is not None and 0 <= block.blockNumber() - self._group.first < len(self._group.lines):
+            self._group = None  # uma linha do bloco em cache deixou de ser código
+        if group is None:
+            self.setCurrentBlockState(-1)
+            return
+        index = block.blockNumber() - group.first
+        for start, size, category in group.ranges[index]:
+            self.setFormat(start, size, self._formats[category])
+        self.setCurrentBlockState(group.states[index])
+
+    def _group_of(self, block, text, fmt):
+        language = code_language(fmt)
+        lexer = code_lexer(language)
+        if lexer is None:
+            return None
+        key = (code_block_id(fmt), language)
+        if self._group is not None and self._group.line(block.blockNumber(), text, key) is not None:
+            return self._group
+        revision = self.document().revision()
+        if self._too_big == (key, revision):
+            return None
+        extent = code_block_range(block, limit=CODE_HIGHLIGHT_MAX_LINES)
+        if extent is None:
+            self._too_big = (key, revision)
+            return None
+        first, last = extent
+        lines, current = [], first
+        while True:
+            lines.append(current.text())
+            if current == last:
+                break
+            current = current.next()
+        lexed = lex_code_lines(lexer, lines)
+        if lexed is None:
+            return None
+        self._group = _CodeGroup(first.blockNumber(), lines, key, *lexed)
+        return self._group
+
+
+def code_background_colors(base, text):
+    """(fundo, borda) dos blocos de código: um tom acima do fundo do texto."""
+    return _mix(text, base, 0.07), _mix(text, base, 0.18)
+
+
+def code_block_rects(document, start_block, bottom, right, page_height=None):
+    """Retângulos (coordenadas do documento) dos blocos de código.
+
+    Percorre a partir de ``start_block`` até ``bottom``; cada bloco de
+    código vira um retângulo até a margem ``right`` (no PDF, um por página).
+    Devolve [(retângulo, identidade, nº do 1º parágrafo, nº do último)].
+    """
+    layout = document.documentLayout()
+    rects, current = [], None
+    block = start_block
+    while block.isValid():
+        rect = layout.blockBoundingRect(block)
+        if rect.top() > bottom:
+            break
+        fmt = block.blockFormat()
+        if fmt.nonBreakableLines() and rect.height() > 0:
+            code_id = code_block_id(fmt)
+            page = int(rect.top() // page_height) if page_height else 0
+            number = block.blockNumber()
+            if current and current[1] == code_id and current[4] == page and current[3] == number - 1:
+                current[0] = current[0].united(rect)
+                current[3] = number
+            else:
+                if current is None and _in_code_block(block.previous(), code_id) and not page_height:
+                    rect = rect.adjusted(0, -10000, 0, 0)  # o bloco começa acima da área visível
+                current = [QRectF(rect), code_id, number, number, page]
+                rects.append(current)
+        else:
+            current = None
+        block = block.next()
+    result = []
+    for rect, code_id, first, last, _page in rects:
+        rect = QRectF(rect.left() - 4, rect.top() - 2, max(rect.right(), right) - rect.left() + 8, rect.height() + 4)
+        result.append((rect, code_id, first, last))
+    return result
+
+
+def paint_code_backgrounds(painter, rects, fill, border, offset=QPointF()):
+    if not rects:
+        return
+    painter.save()
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setPen(QPen(border, 1))
+    painter.setBrush(fill)
+    for rect, *_ in rects:
+        painter.drawRoundedRect(rect.translated(-offset).adjusted(0.5, 0.5, -0.5, -0.5), 4, 4)
+    painter.restore()
+
+
+class CodeLanguageDialog(QDialog):
+    """Linguagem do bloco de código: sugestões, mas aceita qualquer nome."""
+
+    def __init__(self, parent=None, language=""):
+        super().__init__(parent)
+        self.setWindowTitle(self.tr("Code Block Language"))
+        self.setWindowIcon(duotone_icon("code"))
+
+        self.combo = QComboBox()
+        self.combo.setEditable(True)
+        self.combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.combo.addItems(COMMON_CODE_LANGUAGES)
+        self.combo.setCurrentIndex(-1)
+        self.combo.setEditText(language)
+        self.combo.setMinimumWidth(220)
+        completer = self.combo.completer()
+        completer.setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
+        completer.setFilterMode(Qt.MatchFlag.MatchContains)
+        completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+
+        form = QFormLayout()
+        form.addRow(self.tr("&Language:"), self.combo)
+
+        hint = QLabel(self.tr("Leave empty for a code block without language (no colors)."))
+        hint.setForegroundRole(QPalette.ColorRole.PlaceholderText)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText(self.tr("OK"))
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(self.tr("Cancel"))
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+
+        layout = QVBoxLayout(self)
+        layout.addLayout(form)
+        layout.addWidget(hint)
+        layout.addWidget(buttons)
+        layout.setSizeConstraint(QLayout.SizeConstraint.SetFixedSize)
+
+        self.combo.setFocus()
+        self.combo.lineEdit().selectAll()
+
+    def language(self):
+        return clean_code_language(self.combo.currentText())
 
 
 class LinkDialog(QDialog):
@@ -2003,6 +2701,13 @@ class VisualTextEdit(QTextEdit):
         self.document().documentLayout().documentSizeChanged.connect(
             self._fit_horizontal_scroll
         )
+        # Blocos de código: cores (só exibição), fundo e a etiqueta com a
+        # linguagem (no bloco do cursor e no que está sob o mouse).
+        self.code_highlighter = CodeBlockHighlighter(self.document())
+        self._code_hover = None  # nº de um parágrafo do bloco sob o mouse
+        self._code_caret = None  # identidade do bloco do cursor (ou None)
+        self._code_chips = []  # [(retângulo no viewport, nº de um parágrafo)]
+        self.cursorPositionChanged.connect(self._on_code_caret_moved)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -2040,14 +2745,27 @@ class VisualTextEdit(QTextEdit):
         if self.base_dir:
             # Imagens com caminho relativo partem da pasta do arquivo.
             document.setBaseUrl(QUrl.fromLocalFile(self.base_dir + os.sep))
-        self.setHtml(html)
-        document.setUndoRedoEnabled(False)
+        # As cores dos blocos de código entram uma vez, no fim (colorir a
+        # cada parágrafo marcado leria cada bloco várias vezes).
+        self.code_highlighter.suspended = True
         try:
-            clean_loaded_document(document)
-            for table in list(iter_tables(document)):
-                style_table(table)
+            self.setHtml(html)
+            document.setUndoRedoEnabled(False)
+            try:
+                apply_code_marks(document, html)
+                clean_loaded_document(document)
+                for table in list(iter_tables(document)):
+                    style_table(table)
+            finally:
+                document.setUndoRedoEnabled(True)
         finally:
-            document.setUndoRedoEnabled(True)
+            self.code_highlighter.suspended = False
+        self.code_highlighter.rehighlight()
+
+    def annotated_html(self):
+        """HTML do documento com a linguagem e os limites de cada bloco de
+        código marcados (para gerar o Markdown)."""
+        return annotate_code_html(self.toHtml(), code_block_marks(self.document().begin()))
 
     def insert_table(self, rows, columns):
         """Insere uma tabela na posição do cursor."""
@@ -2195,13 +2913,22 @@ class VisualTextEdit(QTextEdit):
         block_fmt.setRightMargin(QUOTE_MARGIN if on else 0)
         cursor.setBlockFormat(block_fmt)
 
-    def make_code_block(self, cursor=None):
+    def make_code_block(self, cursor=None, language=None):
         """Bloco(s) de código: ``nonBreakableLines`` (o Qt exporta <pre>) e fonte
-        monoespaçada; o texto digitado em seguida continua no bloco."""
+        monoespaçada; o texto digitado em seguida continua no bloco.
+
+        Um bloco novo ganha identidade própria (não se junta ao vizinho ao
+        salvar); ``language`` é o nome da cerca (```python).
+        """
         cursor = self._cursor(cursor)
         cursor.beginEditBlock()
         block_fmt = cursor.blockFormat()
-        block_fmt.setNonBreakableLines(True)
+        if not block_fmt.nonBreakableLines():
+            block_fmt.setNonBreakableLines(True)
+            block_fmt.setProperty(CODE_BLOCK_ID_PROPERTY, new_code_block_id())
+            block_fmt.clearProperty(CODE_LANGUAGE_PROPERTY)
+        if language:
+            block_fmt.setProperty(CODE_LANGUAGE_PROPERTY, language)
         cursor.setBlockFormat(block_fmt)
         char_fmt = QTextCharFormat()
         char_fmt.setFontFamilies(["monospace"])
@@ -2398,7 +3125,8 @@ class VisualTextEdit(QTextEdit):
             return False
         text = block.text().strip()
         table_row = _AUTO_TABLE_ROW_RE.fullmatch(text)
-        if _AUTO_CODE_FENCE_RE.fullmatch(text):
+        fence = _AUTO_CODE_FENCE_RE.fullmatch(text)
+        if fence:
             kind = "code"
         elif _AUTO_RULER_RE.fullmatch(text):
             kind = "ruler"
@@ -2412,7 +3140,7 @@ class VisualTextEdit(QTextEdit):
         edit.removeSelectedText()
         table = None
         if kind == "code":
-            self.make_code_block(edit)
+            self.make_code_block(edit, language=clean_code_language(fence.group(1)))
         elif kind == "ruler":
             ruler = QTextBlockFormat(block_fmt)
             ruler.setProperty(
@@ -2503,6 +3231,7 @@ class VisualTextEdit(QTextEdit):
 
         document = QTextDocument()
         document.setHtml(html)
+        apply_code_marks(document, html)  # cópia do próprio BrMark: mantém a linguagem
         sanitize_pasted_document(document, self.base_dir)
         first_format = document.begin().blockFormat()
         structural = bool(
@@ -2536,6 +3265,27 @@ class VisualTextEdit(QTextEdit):
             for table in list(iter_tables(self.document())):
                 style_table(table)
             cursor.endEditBlock()
+
+    def createMimeDataFromSelection(self):
+        """Copiar/arrastar: o HTML leva a linguagem e os limites dos blocos de
+        código (o Qt não exporta essas propriedades dos parágrafos)."""
+        mime = super().createMimeDataFromSelection()
+        cursor = self.textCursor()
+        document = self.document()
+        first = document.findBlock(cursor.selectionStart())
+        last = document.findBlock(cursor.selectionEnd())
+        marks = code_block_marks(first, last)
+        if not marks or not mime.hasHtml():
+            return mime
+        html = mime.html()
+        annotated = annotate_code_html(html, marks)
+        if annotated == html:
+            return mime
+        copy = QMimeData()
+        for kind in mime.formats():
+            copy.setData(kind, mime.data(kind))
+        copy.setHtml(annotated)
+        return copy
 
     def _insert_cell_runs(self, runs, header):
         """Insere os trechos limpos na célula, num único passo de desfazer."""
@@ -2663,8 +3413,15 @@ class VisualTextEdit(QTextEdit):
             self.notice.emit(self.tr("Could not open the link: {link}").format(link=href))
 
     def viewportEvent(self, event):
+        if event.type() == QEvent.Type.Leave:
+            self._set_code_hover(None)
         # Dica ao passar o mouse sobre um link: o endereço e como abri-lo.
         if event.type() == QEvent.Type.ToolTip and not self._draw_mode:
+            if self._code_chip_at(event.pos()) is not None:
+                QToolTip.showText(
+                    event.globalPos(), self.tr("Code block language — click to change"), self.viewport()
+                )
+                return True
             if self._task_block_at(event.pos()) is not None:
                 QToolTip.showText(
                     event.globalPos(), self.tr("Click to check or uncheck the task"), self.viewport()
@@ -2688,8 +3445,10 @@ class VisualTextEdit(QTextEdit):
         Aplicado a cada movimento do mouse: o Qt também troca o cursor sobre
         itens de tarefa, mas na posição errada (dentro do texto do item).
         """
-        clickable = self._task_block_at(pos) is not None or bool(
-            modifiers & Qt.KeyboardModifier.ControlModifier and self.anchorAt(pos)
+        clickable = (
+            self._task_block_at(pos) is not None
+            or self._code_chip_at(pos) is not None
+            or bool(modifiers & Qt.KeyboardModifier.ControlModifier and self.anchorAt(pos))
         )
         shape = Qt.CursorShape.PointingHandCursor if clickable else Qt.CursorShape.IBeamCursor
         if self.viewport().cursor().shape() != shape:
@@ -2941,8 +3700,125 @@ class VisualTextEdit(QTextEdit):
             for icon, text, slot in entries:
                 action = menu.addAction(QIcon.fromTheme(icon), text)
                 action.triggered.connect(slot)
+        if cursor.block().blockFormat().nonBreakableLines() and not self.isReadOnly():
+            number = cursor.block().blockNumber()
+            menu.addSeparator()
+            action = menu.addAction(duotone_icon("code"), self.tr("Code Block Language..."))
+            action.triggered.connect(
+                lambda: self.edit_code_language(self.document().findBlockByNumber(number))
+            )
         menu.exec(event.globalPos())
         menu.deleteLater()
+
+    # -------------------------------------------------------------- #
+    # Blocos de código: linguagem, fundo e etiqueta
+    # -------------------------------------------------------------- #
+    def edit_code_language(self, block):
+        """Diálogo "Linguagem do bloco de código" (um passo de desfazer)."""
+        if self.isReadOnly() or not block.isValid() or not block.blockFormat().nonBreakableLines():
+            return
+        dialog = CodeLanguageDialog(self.window(), code_language(block.blockFormat()))
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        self.set_code_language(block, dialog.language())
+
+    def set_code_language(self, block, language):
+        """Troca a linguagem de todos os parágrafos do bloco de código."""
+        first, last = code_block_range(block)
+        cursor = QTextCursor(self.document())
+        cursor.beginEditBlock()
+        current = first
+        while True:
+            fmt = current.blockFormat()
+            if language:
+                fmt.setProperty(CODE_LANGUAGE_PROPERTY, language)
+            else:
+                fmt.clearProperty(CODE_LANGUAGE_PROPERTY)
+            cursor.setPosition(current.position())
+            cursor.setBlockFormat(fmt)
+            if current == last:
+                break
+            current = current.next()
+        cursor.endEditBlock()
+        if language and code_highlighting_available() and code_lexer(language) is None:
+            self.notice.emit(
+                self.tr('No colors available for "{language}"; the name is still saved in the file.').format(
+                    language=language
+                )
+            )
+        self.viewport().update()
+
+    def _on_code_caret_moved(self):
+        fmt = self.textCursor().blockFormat()
+        caret = code_block_id(fmt) if fmt.nonBreakableLines() else None
+        if caret != self._code_caret:
+            self._code_caret = caret
+            self.viewport().update()
+
+    def _set_code_hover(self, pos):
+        block = self.cursorForPosition(pos).block() if pos is not None else None
+        number = (
+            block.blockNumber()
+            if block is not None and block.blockFormat().nonBreakableLines()
+            else None
+        )
+        if number != self._code_hover:
+            self._code_hover = number
+            self.viewport().update()
+
+    def _code_chip_at(self, pos):
+        """Parágrafo do bloco cuja etiqueta de linguagem está sob o ponto."""
+        for rect, number in self._code_chips:
+            if rect.contains(QPointF(pos)):
+                return self.document().findBlockByNumber(number)
+        return None
+
+    def _visible_code_rects(self):
+        """Blocos de código visíveis, em coordenadas do viewport."""
+        offset = self._scroll_offset()
+        start = self.cursorForPosition(QPoint(0, 0)).block()
+        right = self.document().textWidth() - self.document().documentMargin()
+        rects = code_block_rects(
+            self.document(), start, offset.y() + self.viewport().height(), right
+        )
+        return [(rect.translated(-offset), code_id, first, last) for rect, code_id, first, last in rects]
+
+    def _paint_code_chips(self, painter, rects):
+        """Etiqueta com a linguagem no canto do bloco do cursor e do mouse."""
+        self._code_chips = []
+        caret = self.textCursor().block().blockNumber() if self._code_caret is not None else None
+        palette = self.palette()
+        base = palette.color(QPalette.ColorRole.Base)
+        text_color = palette.color(QPalette.ColorRole.Text)
+        font = QFont(self.font())
+        font.setPointSizeF(max(font.pointSizeF() * 0.85, 6))
+        metrics = QFontMetricsF(font)
+        for rect, _code_id, first, last in rects:
+            active = [n for n in (caret, self._code_hover) if n is not None and first <= n <= last]
+            if not active:
+                continue
+            block = self.document().findBlockByNumber(active[0])
+            language = code_language(block.blockFormat())
+            label = language or self.tr("language")
+            width = metrics.horizontalAdvance(label) + 12
+            height = metrics.height() + 4
+            right = min(rect.right(), self.viewport().width()) - 4
+            top = max(rect.top(), 0) + 3
+            if top + height > rect.bottom() - 1:
+                top = rect.bottom() - height - 1
+            chip = QRectF(right - width, top, width, height)
+            painter.save()
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setPen(QPen(_mix(text_color, base, 0.25), 1))
+            painter.setBrush(base)
+            painter.drawRoundedRect(chip.adjusted(0.5, 0.5, -0.5, -0.5), 3, 3)
+            chip_font = QFont(font)
+            chip_font.setItalic(not language)
+            painter.setFont(chip_font)
+            painter.setPen(_mix(text_color, base, 0.8 if language else 0.5))
+            painter.drawText(chip, int(Qt.AlignmentFlag.AlignCenter), label)
+            painter.restore()
+            self._code_chips.append((chip, active[0]))
 
     # -------------------------------------------------------------- #
     # Modo "Desenhar tabela"
@@ -3025,6 +3901,13 @@ class VisualTextEdit(QTextEdit):
 
     def mousePressEvent(self, event):
         if not self._draw_mode:
+            if event.button() == Qt.MouseButton.LeftButton and not self.isReadOnly():
+                chip = self._code_chip_at(event.position().toPoint())
+                if chip is not None:
+                    # Clique na etiqueta: escolher a linguagem do bloco.
+                    self.edit_code_language(chip)
+                    event.accept()
+                    return
             if event.button() == Qt.MouseButton.LeftButton:
                 block = self._task_block_at(event.position().toPoint())
                 if block is not None:
@@ -3053,6 +3936,7 @@ class VisualTextEdit(QTextEdit):
     def mouseMoveEvent(self, event):
         if not self._draw_mode:
             super().mouseMoveEvent(event)
+            self._set_code_hover(event.position().toPoint())
             self._update_link_cursor(event.position().toPoint(), event.modifiers())
             return
         if self._stroke is not None:
@@ -3208,7 +4092,24 @@ class VisualTextEdit(QTextEdit):
         self._place_cursor(table, 0, 0)
 
     def paintEvent(self, event):
+        # Fundo dos blocos de código por baixo do texto; a etiqueta com a
+        # linguagem por cima. Nada disso faz parte do documento.
+        rects = self._visible_code_rects()
+        if rects:
+            palette = self.palette()
+            fill, border = code_background_colors(
+                palette.color(QPalette.ColorRole.Base), palette.color(QPalette.ColorRole.Text)
+            )
+            painter = QPainter(self.viewport())
+            paint_code_backgrounds(painter, rects, fill, border)
+            painter.end()
         super().paintEvent(event)
+        if rects and not self._draw_mode:
+            painter = QPainter(self.viewport())
+            self._paint_code_chips(painter, rects)
+            painter.end()
+        else:
+            self._code_chips = []
         if not self._draw_mode or self._stroke is None:
             return
         start, end = self._stroke
@@ -3534,6 +4435,7 @@ class BrMarkWindow(QMainWindow):
                 "vertically → column · click outside or Esc → exit"
             )
         )
+        self.visual_edit.viewport().update()  # etiqueta "linguagem" dos blocos de código
         self._update_title()
 
     def set_language(self, code):
@@ -3609,7 +4511,7 @@ class BrMarkWindow(QMainWindow):
         try:
             if index == TAB_MARKDOWN:
                 # Fluxo A: Visual -> Markdown
-                html = self.visual_edit.toHtml()
+                html = self.visual_edit.annotated_html()
                 md_text = self._html_to_markdown(html)
                 self.markdown_edit.setPlainText(md_text)
             elif index == TAB_VISUAL:
@@ -3647,7 +4549,8 @@ class BrMarkWindow(QMainWindow):
         # classes que o QTextEdit usa para exibir as caixas de seleção.
         html_out = _TASK_UNCHECKED_RE.sub(r'<li class="unchecked">\1', html_out)
         html_out = _TASK_CHECKED_RE.sub(r'<li class="checked">\1', html_out)
-        return html_out
+        # Blocos de código: linguagem e limites de cada um (apply_code_marks).
+        return mark_code_blocks(html_out)
 
     @staticmethod
     def _extract_body(html):
@@ -3737,13 +4640,15 @@ class BrMarkWindow(QMainWindow):
                 p.wrap(soup.new_tag("blockquote"))
 
         # O Qt exporta blocos de código como vários <pre> (um por linha);
-        # mescla <pre> consecutivos num único bloco para o markdownify.
+        # mescla os <pre> consecutivos de um mesmo bloco (annotate_code_html)
+        # num único bloco para o markdownify.
         for pre in soup.find_all("pre"):
             if pre.parent is None:  # já incorporado a um <pre> anterior
                 continue
             pre.attrs.pop("style", None)
+            code = pre.get("data-brmark-code")
             sibling = pre.find_next_sibling()
-            while sibling is not None and sibling.name == "pre":
+            while sibling is not None and sibling.name == "pre" and sibling.get("data-brmark-code") == code:
                 pre.append("\n")
                 for child in list(sibling.contents):
                     pre.append(child.extract())
@@ -3907,17 +4812,19 @@ class BrMarkWindow(QMainWindow):
                 self.toolbar.update()
                 for button in self.toolbar.findChildren(QWidget):
                     button.update()
-            if hasattr(self, "markdown_highlighter"):
+            if hasattr(self, "markdown_highlighter") and hasattr(self, "visual_edit"):
                 self._recolor_markdown()
         super().changeEvent(event)
 
     def _recolor_markdown(self):
-        """Refaz as cores da aba Markdown com o tema novo (sem marcar alteração)."""
+        """Refaz as cores das duas abas com o tema novo (sem marcar alteração)."""
         syncing = self._syncing
         self._syncing = True
         try:
             self.markdown_highlighter.update_colors()
             self.markdown_highlighter.rehighlight()
+            self.visual_edit.code_highlighter.update_colors()
+            self.visual_edit.code_highlighter.rehighlight()
         finally:
             self._syncing = syncing
 
@@ -4103,7 +5010,7 @@ class BrMarkWindow(QMainWindow):
                 if not os.path.exists(path):
                     raise OSError(self.tr("Could not save the PDF to {path}").format(path=path))
             else:
-                markdown_text = self._html_to_markdown(self.visual_edit.toHtml())
+                markdown_text = self._html_to_markdown(self.visual_edit.annotated_html())
                 page = markdown_to_export_html(
                     markdown_text, title,
                     source_dir=self.visual_edit.base_dir,
@@ -4120,7 +5027,7 @@ class BrMarkWindow(QMainWindow):
     def _current_markdown(self):
         """Obtém o Markdown atual respeitando qual aba está ativa."""
         if self.tabs.currentIndex() == TAB_VISUAL:
-            return self._html_to_markdown(self.visual_edit.toHtml())
+            return self._html_to_markdown(self.visual_edit.annotated_html())
         return self.markdown_edit.toPlainText()
 
     def _write_markdown(self, path):

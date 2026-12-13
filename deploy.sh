@@ -61,7 +61,8 @@ install_deps() {
         # Instala pacote a pacote: um pacote ausente não impede os demais.
         # qt6-svg-plugins fornece o motor de ícones SVG (libqsvgicon.so),
         # necessário para exibir o ícone da janela a partir do brmark.svg.
-        for pkg in python3 python3-pyqt6 qt6-svg-plugins python3-markdown python3-bs4 python3-pip; do
+        # python3-pygments colore os blocos de código (sem ele, ficam sem cores).
+        for pkg in python3 python3-pyqt6 qt6-svg-plugins python3-markdown python3-bs4 python3-pygments python3-pip; do
             apt-get install -y "${pkg}" >/dev/null 2>&1 \
                 && echo "   apt: ${pkg} OK" \
                 || echo "   apt: ${pkg} indisponível (será resolvido via pip se necessário)"
@@ -80,6 +81,7 @@ ensure_python_deps() {
     python3 -c "import markdown"   2>/dev/null || missing+=("markdown")
     python3 -c "import bs4"        2>/dev/null || missing+=("beautifulsoup4")
     python3 -c "import markdownify" 2>/dev/null || missing+=("markdownify")
+    python3 -c "import pygments"    2>/dev/null || missing+=("Pygments")
 
     if [[ ${#missing[@]} -eq 0 ]]; then
         echo ">> Todas as dependências Python já estão presentes."
@@ -103,9 +105,12 @@ ensure_python_deps() {
         echo "ERRO: pip indisponível para instalar: ${missing[*]}" >&2
     fi
 
-    # Verificação final: a app não funciona sem estas importações.
+    # Verificação final: a app não funciona sem estas importações. O Pygments
+    # é opcional (só as cores dos blocos de código): faltar só gera um aviso.
     if python3 -c "import PyQt6, markdown, bs4, markdownify" 2>/dev/null; then
         echo ">> Dependências Python OK."
+        python3 -c "import pygments" 2>/dev/null \
+            || echo "AVISO: Pygments ausente; os blocos de código ficarão sem cores." >&2
         return 0
     fi
     echo "ERRO: dependências ainda ausentes após a instalação:" >&2

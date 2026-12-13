@@ -52,9 +52,14 @@ fluxo de trabalho de abas do Microsoft FrontPage.
     (`:---:`, `---:`) é preservado.
 - **Menu Sobre** com as informações do software.
 - **Formatação automática** (como no Typora/Notion): digitar `# `, `- `, `1. `,
-  `[ ] `, `> `, ` ``` `, `---`, `| A | B |`, `**negrito**`, `*itálico*`, `~~tachado~~`,
+  `[ ] `, `> `, ` ```python `, `---`, `| A | B |`, `**negrito**`, `*itálico*`, `~~tachado~~`,
   `` `código` `` ou `[texto](endereço)` na aba Visual já formata; Ctrl+Z
   logo depois devolve o texto literal.
+- **Blocos de código coloridos** conforme a linguagem (Pygments), como no
+  Typora: digite ` ```python ` + Enter, clique na etiqueta no canto do bloco ou
+  use o botão direito → **Linguagem do bloco de código...**. A linguagem vai
+  para o arquivo (` ```python `); sem linguagem, o bloco fica sem cores. O
+  código também é colorido na aba Markdown e nas exportações (PDF e HTML).
 - **Imagens**: colar um print (Ctrl+V), arrastar arquivos ou usar o botão
   **Inserir imagem**; ficam na pasta `imagens/` ao lado do `.md` (o nome da
   pasta segue o idioma da interface: `images/`, `bilder/`...) e aparecem
@@ -79,6 +84,7 @@ fluxo de trabalho de abas do Microsoft FrontPage.
 | Framework UI | PyQt6 |
 | HTML → Markdown | `markdownify` (+ `beautifulsoup4`) |
 | Markdown → HTML | `markdown` |
+| Realce de código | `Pygments` (opcional: sem ele, os blocos ficam sem cores) |
 | Idiomas | `QTranslator` do Qt (`locales/*.ts` → `*.qm`) |
 | OS alvo | Debian 13 (Trixie) / Br OS 13.4 |
 
