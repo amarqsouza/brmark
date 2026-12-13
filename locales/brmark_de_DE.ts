@@ -2,14 +2,57 @@
 <!DOCTYPE TS>
 <TS version="2.1" language="de_DE" sourcelanguage="en_US">
     <context>
+        <name>AbbreviationsDialog</name>
+        <message>
+            <location filename="../brmark.py" line="3245" />
+            <source>Abbreviations</source>
+            <translation>Abkürzungen</translation>
+        </message>
+        <message>
+            <location filename="../brmark.py" line="3247" />
+            <source>Abbreviation</source>
+            <translation>Abkürzung</translation>
+        </message>
+        <message>
+            <location filename="../brmark.py" line="3247" />
+            <source>Meaning</source>
+            <translation>Bedeutung</translation>
+        </message>
+        <message>
+            <location filename="../brmark.py" line="3255" />
+            <source>&amp;Add</source>
+            <translation>&amp;Hinzufügen</translation>
+        </message>
+        <message>
+            <location filename="../brmark.py" line="3257" />
+            <source>&amp;Remove</source>
+            <translation>&amp;Entfernen</translation>
+        </message>
+        <message>
+            <location filename="../brmark.py" line="3265" />
+            <source>In the Visual tab, each abbreviation gets a dotted underline; hover it to see the meaning.</source>
+            <translation>Im Reiter „Visuell“ wird jede Abkürzung punktiert unterstrichen; mit der Maus darüberfahren zeigt die Bedeutung.</translation>
+        </message>
+        <message>
+            <location filename="../brmark.py" line="3273" />
+            <source>OK</source>
+            <translation>OK</translation>
+        </message>
+        <message>
+            <location filename="../brmark.py" line="3274" />
+            <source>Cancel</source>
+            <translation>Abbrechen</translation>
+        </message>
+    </context>
+    <context>
         <name>BrMark</name>
         <message>
-            <location filename="../brmark.py" line="283" />
+            <location filename="../brmark.py" line="315" />
             <source>images</source>
             <translation>bilder</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="1009" />
+            <location filename="../brmark.py" line="1083" />
             <source>image</source>
             <translation>bild</translation>
         </message>
@@ -17,327 +60,489 @@
     <context>
         <name>BrMarkWindow</name>
         <message>
-            <location filename="../brmark.py" line="4387" />
+            <location filename="../brmark.py" line="5776" />
+            <source>Choose Folder</source>
+            <translation>Ordner wählen</translation>
+        </message>
+        <message>
+            <location filename="../brmark.py" line="6550" />
+            <location filename="../brmark.py" line="5791" />
+            <source>Do you want to save before opening another document?</source>
+            <translation>Möchten Sie speichern, bevor Sie ein anderes Dokument öffnen?</translation>
+        </message>
+        <message>
+            <location filename="../brmark.py" line="5821" />
+            <source>No headings in this document</source>
+            <translation>Keine Überschriften in diesem Dokument</translation>
+        </message>
+        <message>
+            <location filename="../brmark.py" line="5861" />
+            <source>Searching…</source>
+            <translation>Suche läuft…</translation>
+        </message>
+        <message>
+            <location filename="../brmark.py" line="5895" />
+            <source>Results: {count} · Files: {files}</source>
+            <translation>Treffer: {count} · Dateien: {files}</translation>
+        </message>
+        <message>
+            <location filename="../brmark.py" line="5900" />
+            <source>No results</source>
+            <translation>Keine Treffer</translation>
+        </message>
+        <message>
+            <location filename="../brmark.py" line="5970" />
             <source>Formatting</source>
             <translation>Formatierung</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="4388" />
+            <location filename="../brmark.py" line="5971" />
             <source>Bold</source>
             <translation>Fett</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="4389" />
+            <location filename="../brmark.py" line="5972" />
             <source>Italic</source>
             <translation>Kursiv</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="4390" />
+            <location filename="../brmark.py" line="5973" />
             <source>Strikethrough</source>
             <translation>Durchgestrichen</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="4391" />
+            <location filename="../brmark.py" line="5974" />
+            <source>Highlight</source>
+            <translation>Hervorheben</translation>
+        </message>
+        <message>
+            <location filename="../brmark.py" line="5975" />
             <source>Insert Link</source>
             <translation>Link einfügen</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="4394" />
+            <location filename="../brmark.py" line="5978" />
             <source>Insert &amp;Image...</source>
             <translation>&amp;Bild einfügen...</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="4395" />
+            <location filename="../brmark.py" line="5979" />
             <source>Inserts images (saved in the "{folder}" folder next to the document)</source>
             <translation>Fügt Bilder ein (gespeichert im Ordner „{folder}“ neben dem Dokument)</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="4400" />
+            <location filename="../brmark.py" line="5984" />
             <source>Heading {level}</source>
             <translation>Überschrift {level}</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="4401" />
+            <location filename="../brmark.py" line="5985" />
             <source>Bulleted List</source>
             <translation>Aufzählung</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="4402" />
+            <location filename="../brmark.py" line="5986" />
             <source>Numbered List</source>
             <translation>Nummerierte Liste</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="4403" />
+            <location filename="../brmark.py" line="5987" />
             <source>Task List</source>
             <translation>Aufgabenliste</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="4404" />
+            <location filename="../brmark.py" line="5988" />
             <source>Quote</source>
             <translation>Zitat</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="4405" />
+            <location filename="../brmark.py" line="5989" />
             <source>Code Block</source>
             <translation>Codeblock</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="4406" />
+            <location filename="../brmark.py" line="5990" />
             <source>&amp;Insert Table...</source>
             <translation>Tabelle &amp;einfügen...</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="4407" />
+            <location filename="../brmark.py" line="5991" />
             <source>Inserts a table at the cursor position</source>
             <translation>Fügt an der Cursorposition eine Tabelle ein</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="4408" />
+            <location filename="../brmark.py" line="5992" />
             <source>&amp;Draw Table</source>
             <translation>Tabelle &amp;zeichnen</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="4409" />
+            <location filename="../brmark.py" line="5993" />
             <source>Draws table cells, rows and columns with the mouse</source>
             <translation>Zeichnet Tabellenzellen, -zeilen und -spalten mit der Maus</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="4411" />
+            <location filename="../brmark.py" line="5995" />
             <source>&amp;File</source>
             <translation>&amp;Datei</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="4412" />
+            <location filename="../brmark.py" line="5996" />
             <source>&amp;Open...</source>
             <translation>Ö&amp;ffnen...</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="4413" />
+            <location filename="../brmark.py" line="5997" />
             <source>&amp;Save</source>
             <translation>&amp;Speichern</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="4414" />
+            <location filename="../brmark.py" line="5998" />
             <source>Save &amp;As...</source>
             <translation>Speichern &amp;unter...</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="4415" />
+            <location filename="../brmark.py" line="5999" />
             <source>&amp;Export</source>
             <translation>&amp;Exportieren</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="4416" />
+            <location filename="../brmark.py" line="6000" />
             <source>As &amp;PDF...</source>
             <translation>Als &amp;PDF...</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="4417" />
+            <location filename="../brmark.py" line="6001" />
             <source>Exports the Visual tab content as PDF (A4)</source>
             <translation>Exportiert den Inhalt des Reiters „Visuell“ als PDF (A4)</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="4418" />
+            <location filename="../brmark.py" line="6002" />
             <source>As &amp;HTML...</source>
             <translation>Als &amp;HTML...</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="4419" />
+            <location filename="../brmark.py" line="6003" />
             <source>Exports the Visual tab content as an HTML page</source>
             <translation>Exportiert den Inhalt des Reiters „Visuell“ als HTML-Seite</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="4420" />
+            <location filename="../brmark.py" line="6004" />
             <source>&amp;Languages</source>
             <translation>Spr&amp;achen</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="4422" />
+            <location filename="../brmark.py" line="6006" />
             <source>No translations found</source>
             <translation>Keine Übersetzungen gefunden</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="4423" />
+            <location filename="../brmark.py" line="6007" />
             <source>&amp;Quit</source>
             <translation>&amp;Beenden</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="4424" />
+            <location filename="../brmark.py" line="6008" />
             <source>&amp;Table</source>
             <translation>&amp;Tabelle</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="4425" />
+            <location filename="../brmark.py" line="6009" />
+            <source>&amp;Insert</source>
+            <translation>&amp;Einfügen</translation>
+        </message>
+        <message>
+            <location filename="../brmark.py" line="6010" />
+            <source>&amp;Footnote</source>
+            <translation>&amp;Fußnote</translation>
+        </message>
+        <message>
+            <location filename="../brmark.py" line="6011" />
+            <source>Inserts a footnote number here and the note at the end of the document</source>
+            <translation>Fügt hier die Nummer der Fußnote und die Fußnote am Ende des Dokuments ein</translation>
+        </message>
+        <message>
+            <location filename="../brmark.py" line="6012" />
+            <source>F&amp;ormula...</source>
+            <translation>F&amp;ormel...</translation>
+        </message>
+        <message>
+            <location filename="../brmark.py" line="6012" />
+            <source>Inserts a LaTeX formula ($...$)</source>
+            <translation>Fügt eine LaTeX-Formel ein ($...$)</translation>
+        </message>
+        <message>
+            <location filename="../brmark.py" line="6013" />
+            <source>A&amp;bbreviations...</source>
+            <translation>Ab&amp;kürzungen...</translation>
+        </message>
+        <message>
+            <location filename="../brmark.py" line="6014" />
+            <source>Abbreviations of the document, explained when hovering the word</source>
+            <translation>Abkürzungen des Dokuments, erklärt beim Darüberfahren mit der Maus</translation>
+        </message>
+        <message>
+            <location filename="../brmark.py" line="6015" />
+            <source>&amp;View</source>
+            <translation>&amp;Ansicht</translation>
+        </message>
+        <message>
+            <location filename="../brmark.py" line="6016" />
+            <source>Align Column &amp;Left</source>
+            <translation>Spalte &amp;links ausrichten</translation>
+        </message>
+        <message>
+            <location filename="../brmark.py" line="6017" />
+            <source>&amp;Center Column</source>
+            <translation>Spalte zen&amp;trieren</translation>
+        </message>
+        <message>
+            <location filename="../brmark.py" line="6018" />
+            <source>Align Column &amp;Right</source>
+            <translation>Spalte &amp;rechts ausrichten</translation>
+        </message>
+        <message>
+            <location filename="../brmark.py" line="6021" />
+            <location filename="../brmark.py" line="6019" />
+            <source>&amp;Sidebar</source>
+            <translation>&amp;Seitenleiste</translation>
+        </message>
+        <message>
+            <location filename="../brmark.py" line="6020" />
+            <source>Shows the files of the folder, search and the outline of the document</source>
+            <translation>Zeigt die Dateien des Ordners, die Suche und die Gliederung des Dokuments</translation>
+        </message>
+        <message>
+            <location filename="../brmark.py" line="6022" />
+            <source>Files</source>
+            <translation>Dateien</translation>
+        </message>
+        <message>
+            <location filename="../brmark.py" line="6023" />
+            <source>Outline</source>
+            <translation>Gliederung</translation>
+        </message>
+        <message>
+            <location filename="../brmark.py" line="6024" />
+            <source>Search</source>
+            <translation>Suche</translation>
+        </message>
+        <message>
+            <location filename="../brmark.py" line="6025" />
+            <source>Parent Folder</source>
+            <translation>Übergeordneter Ordner</translation>
+        </message>
+        <message>
+            <location filename="../brmark.py" line="6026" />
+            <source>Choose Folder...</source>
+            <translation>Ordner wählen...</translation>
+        </message>
+        <message>
+            <location filename="../brmark.py" line="6027" />
+            <source>Search the documents of this folder</source>
+            <translation>In den Dokumenten dieses Ordners suchen</translation>
+        </message>
+        <message>
+            <location filename="../brmark.py" line="6031" />
+            <source>&amp;Focus Mode</source>
+            <translation>&amp;Fokusmodus</translation>
+        </message>
+        <message>
+            <location filename="../brmark.py" line="6032" />
+            <source>Dims everything except the paragraph being edited</source>
+            <translation>Blendet alles außer dem bearbeiteten Absatz ab</translation>
+        </message>
+        <message>
+            <location filename="../brmark.py" line="6033" />
             <source>&amp;About</source>
             <translation>Ü&amp;ber</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="5046" />
-            <location filename="../brmark.py" line="4426" />
+            <location filename="../brmark.py" line="6751" />
+            <location filename="../brmark.py" line="6034" />
             <source>About {app}</source>
             <translation>Über {app}</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="4428" />
+            <location filename="../brmark.py" line="6036" />
             <source>Visual</source>
             <translation>Visuell</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="4429" />
+            <location filename="../brmark.py" line="6037" />
             <source>Markdown</source>
             <translation>Markdown</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="4431" />
+            <location filename="../brmark.py" line="6039" />
             <source>Draw table — drag: outside a table → cell · horizontally → row · vertically → column · click outside or Esc → exit</source>
             <translation>Tabelle zeichnen — ziehen: außerhalb einer Tabelle → Zelle · waagerecht → Zeile · senkrecht → Spalte · außerhalb klicken oder Esc → beenden</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="4830" />
+            <location filename="../brmark.py" line="6427" />
+            <source>Words: {count}</source>
+            <translation>Wörter: {count}</translation>
+        </message>
+        <message>
+            <location filename="../brmark.py" line="6428" />
+            <source>Characters: {count}</source>
+            <translation>Zeichen: {count}</translation>
+        </message>
+        <message>
+            <location filename="../brmark.py" line="6431" />
+            <source>Selection</source>
+            <translation>Auswahl</translation>
+        </message>
+        <message>
+            <location filename="../brmark.py" line="6434" />
+            <source>Reading time: {minutes} min</source>
+            <translation>Lesezeit: {minutes} Min.</translation>
+        </message>
+        <message>
+            <location filename="../brmark.py" line="6531" />
             <source>Untitled</source>
             <translation>Unbenannt</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="4851" />
+            <location filename="../brmark.py" line="6554" />
             <source>Open Markdown File</source>
             <translation>Markdown-Datei öffnen</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="4996" />
-            <location filename="../brmark.py" line="4904" />
-            <location filename="../brmark.py" line="4853" />
+            <location filename="../brmark.py" line="6701" />
+            <location filename="../brmark.py" line="6608" />
+            <location filename="../brmark.py" line="6556" />
             <source>All files (*)</source>
             <translation>Alle Dateien (*)</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="4877" />
+            <location filename="../brmark.py" line="6580" />
             <source>Error opening file</source>
             <translation>Fehler beim Öffnen der Datei</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="4902" />
+            <location filename="../brmark.py" line="6606" />
             <source>Save As</source>
             <translation>Speichern unter</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="4991" />
-            <location filename="../brmark.py" line="4903" />
+            <location filename="../brmark.py" line="6696" />
+            <location filename="../brmark.py" line="6607" />
             <source>untitled</source>
             <translation>unbenannt</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="4947" />
-            <location filename="../brmark.py" line="4942" />
+            <location filename="../brmark.py" line="6652" />
+            <location filename="../brmark.py" line="6647" />
             <source>Images not copied</source>
             <translation>Bilder nicht kopiert</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="4948" />
+            <location filename="../brmark.py" line="6653" />
             <source>Different files with these names already exist in the new folder; they were not replaced:</source>
             <translation>Im neuen Ordner gibt es bereits andere Dateien mit diesen Namen; sie wurden nicht ersetzt:</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="4979" />
+            <location filename="../brmark.py" line="6684" />
             <source>Document</source>
             <translation>Dokument</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="4985" />
+            <location filename="../brmark.py" line="6690" />
             <source>PDF document (*.pdf)</source>
             <translation>PDF-Dokument (*.pdf)</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="4986" />
+            <location filename="../brmark.py" line="6691" />
             <source>HTML page (*.html *.htm)</source>
             <translation>HTML-Seite (*.html *.htm)</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="4994" />
+            <location filename="../brmark.py" line="6699" />
             <source>Export as PDF</source>
             <translation>Als PDF exportieren</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="4994" />
+            <location filename="../brmark.py" line="6699" />
             <source>Export as HTML</source>
             <translation>Als HTML exportieren</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="5009" />
+            <location filename="../brmark.py" line="6714" />
             <source>Could not save the PDF to {path}</source>
             <translation>Das PDF konnte nicht unter {path} gespeichert werden</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="5020" />
+            <location filename="../brmark.py" line="6725" />
             <source>Export error</source>
             <translation>Exportfehler</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="5022" />
+            <location filename="../brmark.py" line="6727" />
             <source>Exported to {path}</source>
             <translation>Exportiert nach {path}</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="5037" />
+            <location filename="../brmark.py" line="6742" />
             <source>Error saving file</source>
             <translation>Fehler beim Speichern der Datei</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="5039" />
+            <location filename="../brmark.py" line="6744" />
             <source>Saved to {path}</source>
             <translation>Gespeichert unter {path}</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="5049" />
+            <location filename="../brmark.py" line="6754" />
             <source>Version:</source>
             <translation>Version:</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="5050" />
+            <location filename="../brmark.py" line="6755" />
             <source>Author:</source>
             <translation>Autor:</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="5051" />
+            <location filename="../brmark.py" line="6756" />
             <source>License:</source>
             <translation>Lizenz:</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="5052" />
+            <location filename="../brmark.py" line="6757" />
             <source>Bidirectional Markdown editor (WYSIWYG).</source>
             <translation>Bidirektionaler Markdown-Editor (WYSIWYG).</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="5067" />
+            <location filename="../brmark.py" line="6775" />
             <source>Unsaved changes</source>
             <translation>Ungespeicherte Änderungen</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="5068" />
+            <location filename="../brmark.py" line="6776" />
             <source>The document has unsaved changes.</source>
             <translation>Das Dokument enthält ungespeicherte Änderungen.</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="5069" />
+            <location filename="../brmark.py" line="6777" />
             <source>Do you want to save before closing?</source>
             <translation>Möchten Sie vor dem Schließen speichern?</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="5071" />
+            <location filename="../brmark.py" line="6779" />
             <source>Save</source>
             <translation>Speichern</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="5072" />
+            <location filename="../brmark.py" line="6780" />
             <source>Save As...</source>
             <translation>Speichern unter...</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="5073" />
+            <location filename="../brmark.py" line="6781" />
             <source>Discard</source>
             <translation>Verwerfen</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="5074" />
+            <location filename="../brmark.py" line="6782" />
             <source>Cancel</source>
             <translation>Abbrechen</translation>
         </message>
@@ -345,60 +550,103 @@
     <context>
         <name>CodeLanguageDialog</name>
         <message>
-            <location filename="../brmark.py" line="2528" />
+            <location filename="../brmark.py" line="2673" />
             <source>Code Block Language</source>
             <translation>Sprache des Codeblocks</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="2544" />
+            <location filename="../brmark.py" line="2689" />
             <source>&amp;Language:</source>
             <translation>&amp;Sprache:</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="2546" />
+            <location filename="../brmark.py" line="2691" />
             <source>Leave empty for a code block without language (no colors).</source>
             <translation>Leer lassen für einen Codeblock ohne Sprache (ohne Farben).</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="2552" />
+            <location filename="../brmark.py" line="2697" />
             <source>OK</source>
             <translation>OK</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="2553" />
+            <location filename="../brmark.py" line="2698" />
             <source>Cancel</source>
             <translation>Abbrechen</translation>
         </message>
     </context>
     <context>
-        <name>InsertTableDialog</name>
+        <name>FormulaDialog</name>
         <message>
-            <location filename="../brmark.py" line="2629" />
-            <source>Insert Table</source>
-            <translation>Tabelle einfügen</translation>
+            <location filename="../brmark.py" line="3171" />
+            <source>Edit Formula</source>
+            <translation>Formel bearbeiten</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="2640" />
-            <source>&amp;Rows:</source>
-            <translation>&amp;Zeilen:</translation>
+            <location filename="../brmark.py" line="3171" />
+            <source>Insert Formula</source>
+            <translation>Formel einfügen</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="2641" />
-            <source>&amp;Columns:</source>
-            <translation>&amp;Spalten:</translation>
+            <location filename="../brmark.py" line="3178" />
+            <source>&amp;Display formula (centered, on its own line)</source>
+            <translation>Formel als &amp;Block (zentriert, in eigener Zeile)</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="2643" />
-            <source>The first row is the table header.</source>
-            <translation>Die erste Zeile ist die Kopfzeile der Tabelle.</translation>
+            <location filename="../brmark.py" line="3186" />
+            <source>Examples: E=mc^2, \frac{a}{b}, \sqrt{x}, \sum_{i=1}^{n} i, \alpha</source>
+            <translation>Beispiele: E=mc^2, \frac{a}{b}, \sqrt{x}, \sum_{i=1}^{n} i, \alpha</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="2649" />
+            <location filename="../brmark.py" line="3188" />
+            <source>Install the ziamath package to see formulas drawn; the LaTeX is kept either way.</source>
+            <translation>Installieren Sie das Paket ziamath, um Formeln gezeichnet zu sehen; das LaTeX bleibt in jedem Fall erhalten.</translation>
+        </message>
+        <message>
+            <location filename="../brmark.py" line="3197" />
             <source>OK</source>
             <translation>OK</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="2650" />
+            <location filename="../brmark.py" line="3198" />
+            <source>Cancel</source>
+            <translation>Abbrechen</translation>
+        </message>
+        <message>
+            <location filename="../brmark.py" line="3203" />
+            <source>&amp;LaTeX:</source>
+            <translation>&amp;LaTeX:</translation>
+        </message>
+    </context>
+    <context>
+        <name>InsertTableDialog</name>
+        <message>
+            <location filename="../brmark.py" line="3370" />
+            <source>Insert Table</source>
+            <translation>Tabelle einfügen</translation>
+        </message>
+        <message>
+            <location filename="../brmark.py" line="3381" />
+            <source>&amp;Rows:</source>
+            <translation>&amp;Zeilen:</translation>
+        </message>
+        <message>
+            <location filename="../brmark.py" line="3382" />
+            <source>&amp;Columns:</source>
+            <translation>&amp;Spalten:</translation>
+        </message>
+        <message>
+            <location filename="../brmark.py" line="3384" />
+            <source>The first row is the table header.</source>
+            <translation>Die erste Zeile ist die Kopfzeile der Tabelle.</translation>
+        </message>
+        <message>
+            <location filename="../brmark.py" line="3390" />
+            <source>OK</source>
+            <translation>OK</translation>
+        </message>
+        <message>
+            <location filename="../brmark.py" line="3391" />
             <source>Cancel</source>
             <translation>Abbrechen</translation>
         </message>
@@ -406,7 +654,7 @@
     <context>
         <name>LanguageName</name>
         <message>
-            <location filename="../brmark.py" line="168" />
+            <location filename="../brmark.py" line="200" />
             <source>English (United States)</source>
             <translation>Deutsch (Deutschland)</translation>
         </message>
@@ -414,52 +662,52 @@
     <context>
         <name>LinkDialog</name>
         <message>
-            <location filename="../brmark.py" line="2577" />
+            <location filename="../brmark.py" line="3318" />
             <source>Edit Link</source>
             <translation>Link bearbeiten</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="2577" />
+            <location filename="../brmark.py" line="3318" />
             <source>Insert Link</source>
             <translation>Link einfügen</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="2581" />
+            <location filename="../brmark.py" line="3322" />
             <source>Same as the address if left empty</source>
             <translation>Leer lassen, um die Adresse zu verwenden</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="2583" />
+            <location filename="../brmark.py" line="3324" />
             <source>https://example.com</source>
             <translation>https://example.com</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="2587" />
+            <location filename="../brmark.py" line="3328" />
             <source>&amp;Text:</source>
             <translation>&amp;Text:</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="2588" />
+            <location filename="../brmark.py" line="3329" />
             <source>&amp;Address:</source>
             <translation>&amp;Adresse:</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="2590" />
+            <location filename="../brmark.py" line="3331" />
             <source>A file (other.md) or an e-mail address also works.</source>
             <translation>Auch eine Datei (andere.md) oder eine E-Mail-Adresse ist möglich.</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="2597" />
+            <location filename="../brmark.py" line="3338" />
             <source>OK</source>
             <translation>OK</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="2598" />
+            <location filename="../brmark.py" line="3339" />
             <source>Cancel</source>
             <translation>Abbrechen</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="2600" />
+            <location filename="../brmark.py" line="3341" />
             <source>Remove Link</source>
             <translation>Link entfernen</translation>
         </message>
@@ -467,182 +715,217 @@
     <context>
         <name>VisualTextEdit</name>
         <message>
-            <location filename="../brmark.py" line="2972" />
+            <location filename="../brmark.py" line="3816" />
+            <source>Formulas cannot be placed inside a code block.</source>
+            <translation>Formeln können nicht in einen Codeblock eingefügt werden.</translation>
+        </message>
+        <message>
+            <location filename="../brmark.py" line="4104" />
             <source>Markdown tables do not allow line breaks inside a cell.</source>
             <translation>Markdown-Tabellen erlauben keine Zeilenumbrüche innerhalb einer Zelle.</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="3330" />
+            <location filename="../brmark.py" line="4484" />
             <source>To create a link, select text within a single paragraph.</source>
             <translation>Um einen Link zu erstellen, markieren Sie Text innerhalb eines einzelnen Absatzes.</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="3408" />
+            <location filename="../brmark.py" line="4568" />
             <source>Links to sections of this document cannot be opened from here.</source>
             <translation>Links zu Abschnitten dieses Dokuments können von hier aus nicht geöffnet werden.</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="3411" />
+            <location filename="../brmark.py" line="4571" />
             <source>Could not open the link: {link}</source>
             <translation>Der Link konnte nicht geöffnet werden: {link}</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="3420" />
+            <location filename="../brmark.py" line="4580" />
             <source>Code block language — click to change</source>
             <translation>Sprache des Codeblocks — zum Ändern klicken</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="3425" />
+            <location filename="../brmark.py" line="4585" />
             <source>Click to check or uncheck the task</source>
             <translation>Klicken, um die Aufgabe abzuhaken oder das Häkchen zu entfernen</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="3432" />
+            <location filename="../brmark.py" line="4603" />
             <source>{link}
 Ctrl+click to open</source>
             <translation>{link}
 Strg+Klick zum Öffnen</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="3493" />
+            <location filename="../brmark.py" line="4664" />
             <source>Images cannot be placed inside table cells.</source>
             <translation>Bilder können nicht in Tabellenzellen eingefügt werden.</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="3496" />
+            <location filename="../brmark.py" line="4667" />
             <source>Images cannot be placed inside a code block.</source>
             <translation>Bilder können nicht in einen Codeblock eingefügt werden.</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="3506" />
+            <location filename="../brmark.py" line="4677" />
             <source>Save the document</source>
             <translation>Dokument speichern</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="3507" />
+            <location filename="../brmark.py" line="4678" />
             <source>To insert images, save the document first.</source>
             <translation>Speichern Sie zuerst das Dokument, um Bilder einzufügen.</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="3509" />
+            <location filename="../brmark.py" line="4680" />
             <source>Images are kept in the "{folder}" folder, next to the .md file. Save now?</source>
             <translation>Bilder werden im Ordner „{folder}“ neben der .md-Datei abgelegt. Jetzt speichern?</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="3513" />
+            <location filename="../brmark.py" line="4684" />
             <source>Save</source>
             <translation>Speichern</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="3631" />
-            <location filename="../brmark.py" line="3514" />
+            <location filename="../brmark.py" line="4802" />
+            <location filename="../brmark.py" line="4685" />
             <source>Cancel</source>
             <translation>Abbrechen</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="3528" />
+            <location filename="../brmark.py" line="4699" />
             <source>screenshot</source>
             <translation>bildschirmfoto</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="3532" />
+            <location filename="../brmark.py" line="4703" />
             <source>Could not save the image to {path}</source>
             <translation>Das Bild konnte nicht unter {path} gespeichert werden</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="3572" />
+            <location filename="../brmark.py" line="4743" />
             <source>Error inserting image</source>
             <translation>Fehler beim Einfügen des Bildes</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="3584" />
+            <location filename="../brmark.py" line="4755" />
             <source>Insert Image</source>
             <translation>Bild einfügen</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="3585" />
+            <location filename="../brmark.py" line="4756" />
             <source>Images ({patterns})</source>
             <translation>Bilder ({patterns})</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="3585" />
+            <location filename="../brmark.py" line="4756" />
             <source>All files (*)</source>
             <translation>Alle Dateien (*)</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="3622" />
+            <location filename="../brmark.py" line="4793" />
             <source>Image Description</source>
             <translation>Bildbeschreibung</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="3624" />
+            <location filename="../brmark.py" line="4795" />
             <source>Alternative text (read by screen readers and shown
 when the image cannot be displayed):</source>
             <translation>Alternativtext (wird von Bildschirmlesern vorgelesen und angezeigt,
 wenn das Bild nicht dargestellt werden kann):</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="3630" />
+            <location filename="../brmark.py" line="4801" />
             <source>OK</source>
             <translation>OK</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="3658" />
+            <location filename="../brmark.py" line="4830" />
+            <source>Edit Formula...</source>
+            <translation>Formel bearbeiten...</translation>
+        </message>
+        <message>
+            <location filename="../brmark.py" line="4831" />
+            <source>Remove Formula</source>
+            <translation>Formel entfernen</translation>
+        </message>
+        <message>
+            <location filename="../brmark.py" line="4835" />
             <source>Image Description...</source>
             <translation>Bildbeschreibung...</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="3659" />
+            <location filename="../brmark.py" line="4836" />
             <source>Open Image</source>
             <translation>Bild öffnen</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="3660" />
+            <location filename="../brmark.py" line="4837" />
             <source>Remove Image</source>
             <translation>Bild entfernen</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="3677" />
+            <location filename="../brmark.py" line="4854" />
             <source>Edit Link...</source>
             <translation>Link bearbeiten...</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="3678" />
+            <location filename="../brmark.py" line="4855" />
             <source>Open Link</source>
             <translation>Link öffnen</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="3679" />
+            <location filename="../brmark.py" line="4856" />
             <source>Remove Link</source>
             <translation>Link entfernen</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="3690" />
+            <location filename="../brmark.py" line="4866" />
+            <source>Column Alignment</source>
+            <translation>Spaltenausrichtung</translation>
+        </message>
+        <message>
+            <location filename="../brmark.py" line="4868" />
+            <source>Left</source>
+            <translation>Links</translation>
+        </message>
+        <message>
+            <location filename="../brmark.py" line="4869" />
+            <source>Center</source>
+            <translation>Zentriert</translation>
+        </message>
+        <message>
+            <location filename="../brmark.py" line="4870" />
+            <source>Right</source>
+            <translation>Rechts</translation>
+        </message>
+        <message>
+            <location filename="../brmark.py" line="4875" />
             <source>Delete Row</source>
             <translation>Zeile löschen</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="3693" />
+            <location filename="../brmark.py" line="4878" />
             <source>Delete Column</source>
             <translation>Spalte löschen</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="3696" />
+            <location filename="../brmark.py" line="4881" />
             <source>Delete Table</source>
             <translation>Tabelle löschen</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="3704" />
+            <location filename="../brmark.py" line="4889" />
             <source>Code Block Language...</source>
             <translation>Sprache des Codeblocks...</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="3743" />
+            <location filename="../brmark.py" line="4928" />
             <source>No colors available for "{language}"; the name is still saved in the file.</source>
             <translation>Keine Farben für „{language}“ verfügbar; der Name wird trotzdem in der Datei gespeichert.</translation>
         </message>
         <message>
-            <location filename="../brmark.py" line="3800" />
+            <location filename="../brmark.py" line="5052" />
             <source>language</source>
             <translation>Sprache</translation>
         </message>

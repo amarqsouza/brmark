@@ -3,3 +3,4 @@ markdown>=3.4
 markdownify>=0.12
 beautifulsoup4>=4.11
 Pygments>=2.10
+ziamath>=0.13

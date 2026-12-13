@@ -50,6 +50,17 @@ fluxo de trabalho de abas do Microsoft FrontPage.
   - Salvas como tabelas Markdown (estilo GitHub), com colunas alinhadas no
     código; a primeira linha é o cabeçalho e o alinhamento das colunas
     (`:---:`, `---:`) é preservado.
+- **Menu Inserir:** link, imagem, nota de rodapé (Ctrl+Alt+F), fórmula
+  (Ctrl+M) e abreviações. **Menu Exibir:** barra lateral e modo foco.
+- **Barra lateral** (Ctrl+Shift+L): árvore com os documentos da pasta,
+  **busca** em todos eles e **sumário** dos títulos (clique para ir até eles).
+- **Contador** na barra de status: palavras, caracteres e tempo de leitura
+  (ou os da seleção). **Modo foco** (F8): esmaece tudo menos o parágrafo atual.
+- **Marca-texto** `==texto==` (Ctrl+Shift+H).
+- **Notas de rodapé**, **listas de definição** e **abreviações** (com o
+  significado ao passar o mouse), mantidas intactas no arquivo.
+- **Fórmulas LaTeX** `$...$` e `$$...$$`, desenhadas na aba Visual pelo
+  `ziamath` (sem navegador embutido) e editadas num diálogo com prévia.
 - **Menu Sobre** com as informações do software.
 - **Formatação automática** (como no Typora/Notion): digitar `# `, `- `, `1. `,
   `[ ] `, `> `, ` ```python `, `---`, `| A | B |`, `**negrito**`, `*itálico*`, `~~tachado~~`,
@@ -85,6 +96,7 @@ fluxo de trabalho de abas do Microsoft FrontPage.
 | HTML → Markdown | `markdownify` (+ `beautifulsoup4`) |
 | Markdown → HTML | `markdown` |
 | Realce de código | `Pygments` (opcional: sem ele, os blocos ficam sem cores) |
+| Fórmulas | `ziamath` (opcional, via pip: sem ele, aparece o código LaTeX) |
 | Idiomas | `QTranslator` do Qt (`locales/*.ts` → `*.qm`) |
 | OS alvo | Debian 13 (Trixie) / Br OS 13.4 |
 

@@ -12,10 +12,12 @@ Versão: 1.5
 Licença: GPL v3
 """
 
+import base64
 import bisect
 import filecmp
 import functools
 import itertools
+import json
 import math
 import os
 import re
@@ -23,14 +25,16 @@ import shutil
 import sys
 import unicodedata
 import uuid
+import xml.etree.ElementTree as etree
 from datetime import datetime
 from html import escape as escape_html
 from html import unescape as unescape_html
 
 import markdown
-from bs4 import BeautifulSoup, NavigableString
-from markdown.inlinepatterns import SimpleTagInlineProcessor
-from markdownify import MarkdownConverter
+from bs4 import BeautifulSoup, Comment, NavigableString
+from markdown.inlinepatterns import InlineProcessor, SimpleTagInlineProcessor
+from markdown.util import AtomicString
+from markdownify import MarkdownConverter, abstract_inline_conversion
 
 try:  # realce de código (opcional: sem o Pygments, os blocos ficam sem cores)
     from pygments.lexers import get_lexer_by_name, get_lexer_for_filename
@@ -39,10 +43,18 @@ try:  # realce de código (opcional: sem o Pygments, os blocos ficam sem cores)
 except ImportError:
     get_lexer_by_name = get_lexer_for_filename = Token = None
     STANDARD_TYPES, ClassNotFound = {}, Exception
+
+try:  # fórmulas LaTeX desenhadas (opcional: sem ele, aparece o código da fórmula)
+    import ziamath
+
+    ziamath.config.svg2 = False  # SVG 1.1 (xlink:href): o que o leitor de SVG do Qt entende
+except Exception:
+    ziamath = None
 from PyQt6.QtCore import (
     QBuffer,
     QByteArray,
     QCoreApplication,
+    QDir,
     QEvent,
     QIODevice,
     QLibraryInfo,
@@ -60,9 +72,12 @@ from PyQt6.QtCore import (
     QTranslator,
     QUrl,
     QT_TRANSLATE_NOOP,
+    QThread,
+    QTimer,
     pyqtSignal,
 )
 from PyQt6.QtGui import (
+    QFileSystemModel,
     QAbstractTextDocumentLayout,
     QAction,
     QActionGroup,
@@ -72,6 +87,7 @@ from PyQt6.QtGui import (
     QDesktopServices,
     QFont,
     QFontDatabase,
+    QFontInfo,
     QFontMetricsF,
     QIcon,
     QIconEngine,
@@ -101,12 +117,16 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtWidgets import (
     QApplication,
+    QCheckBox,
     QComboBox,
     QCompleter,
     QDialog,
     QDialogButtonBox,
+    QDockWidget,
     QFileDialog,
     QFormLayout,
+    QHBoxLayout,
+    QHeaderView,
     QInputDialog,
     QLabel,
     QLayout,
@@ -117,9 +137,15 @@ from PyQt6.QtWidgets import (
     QPushButton,
     QSpinBox,
     QTabWidget,
+    QTableWidget,
+    QTableWidgetItem,
     QTextEdit,
     QToolBar,
+    QToolButton,
     QToolTip,
+    QTreeView,
+    QTreeWidget,
+    QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -145,6 +171,12 @@ QUOTE_MARGIN = 40
 # código e escapes). Usa-se <s> (e não <del>) porque o QTextEdit de versões do
 # Qt anteriores à 6.11 não renderiza <del>.
 _STRIKE_PATTERN = r"(~~)(?=\S)(.+?)(?<=\S)~~"
+# Fórmulas, com as regras do Pandoc/Typora: "$" seguido de não espaço abre;
+# "$" precedido de não espaço e não seguido de dígito fecha (assim "R$ 10"
+# e "R$10 e R$20" continuam texto).
+_MATH_DISPLAY_PATTERN = r"(?<!\\)\$\$(.+?)(?<!\\)\$\$"
+_MATH_INLINE_PATTERN = r"(?<![\\$])\$(?=[^\s$])(.+?)(?<=[^\s\\])\$(?![\d$])"
+_MATH_TEXT_RE = re.compile(f"(?:{_MATH_DISPLAY_PATTERN})|(?:{_MATH_INLINE_PATTERN})", re.S)
 # Itens de tarefa gerados pelo `markdown` (texto literal) -> classes do Qt.
 # O item pode vir embrulhado em <p> quando a lista tem linhas em branco.
 _TASK_UNCHECKED_RE = re.compile(r"<li>(\s*<p>)?\s*\[ \]\s*")
@@ -352,6 +384,13 @@ ICON_SVGS = {
         'M7.5 16.5C8 18 9.7 19 12 19c2.8 0 4.5-1.4 4.5-3.4 0-.9-.3-1.6-.9-2.1" '
         'stroke="{fg}" stroke-width="2.3"/>'
         '<path d="M3.5 12h17" stroke="{ac}" stroke-width="2.4"/>'
+    ),
+    # Marca-texto: caneta inclinada sobre uma faixa de destaque.
+    "highlight": (
+        '<path d="M3.5 20.5h17" stroke="{ac}" stroke-width="3"/>'
+        '<path d="M14.6 3.8l5.6 5.6-8 8H6.6v-5.6z" fill="{ac}" fill-opacity=".35" '
+        'stroke="{fg}" stroke-width="2.1" stroke-linejoin="round"/>'
+        '<path d="M10.8 7.6l5.6 5.6" stroke="{fg}" stroke-width="2.1"/>'
     ),
     "h1": _HEADING_H + '<path d="%s" stroke="{ac}" stroke-width="2.3"/>' % _HEADING_DIGITS[1],
     "h2": _HEADING_H + '<path d="%s" stroke="{ac}" stroke-width="2.3"/>' % _HEADING_DIGITS[2],
@@ -561,7 +600,7 @@ def duotone_icon(name):
 # ---------------------------------------------------------------------- #
 # Tabelas: conversão entre HTML e Markdown
 # ---------------------------------------------------------------------- #
-def new_markdown(highlight=False):
+def new_markdown(highlight=False, export=False):
     """Cria o conversor Markdown -> HTML usado pelo editor.
 
     Tabelas só com cabeçalho são válidas no Markdown (GFM), mas a extensão
@@ -570,7 +609,9 @@ def new_markdown(highlight=False):
     é desativada aqui (se a biblioteca não tiver o método, nada muda).
 
     ``highlight``: blocos de código coloridos pelo Pygments (classes CSS de
-    ``code_highlight_css``); usado ao exportar HTML.
+    ``code_highlight_css``); ``export``: fórmulas como SVG na página. Os dois
+    são usados ao exportar HTML; no editor, a fórmula vira uma imagem
+    desenhada pela aba Visual (``MathInlineProcessor``).
     """
     extensions, configs = list(MD_EXTENSIONS), {}
     if highlight and code_highlighting_available():
@@ -578,9 +619,14 @@ def new_markdown(highlight=False):
         configs["codehilite"] = {"css_class": "codehilite", "guess_lang": False}
     md = markdown.Markdown(extensions=extensions, extension_configs=configs)
     md.inlinePatterns.register(SimpleTagInlineProcessor(_STRIKE_PATTERN, "s"), "brmark_strike", 55)
-    # "\~" e "\<" também são escapes válidos (o BrMark os grava para que um
-    # "~~" ou uma "<tag>" digitados continuem texto ao reabrir o arquivo).
-    for char in ("~", "<"):
+    md.inlinePatterns.register(HighlightInlineProcessor(_HIGHLIGHT_PATTERN, md, export), "brmark_highlight", 54)
+    # Fórmulas: depois do código inline (190, o "$" no código é texto) e antes
+    # dos escapes (180, o LaTeX tem barras invertidas).
+    md.inlinePatterns.register(MathInlineProcessor(_MATH_DISPLAY_PATTERN, md, True, export), "brmark_math_display", 186)
+    md.inlinePatterns.register(MathInlineProcessor(_MATH_INLINE_PATTERN, md, False, export), "brmark_math_inline", 185)
+    # "\~", "\<" e "\$" também são escapes válidos (o BrMark os grava para que
+    # "~~", uma "<tag>" ou um "$" digitados continuem texto ao reabrir).
+    for char in ("~", "<", "$", "="):
         if char not in md.ESCAPED_CHARS:
             md.ESCAPED_CHARS.append(char)
     blockprocessors = md.parser.blockprocessors
@@ -609,10 +655,24 @@ class BrMarkConverter(MarkdownConverter):
         options.setdefault("code_language_callback", lambda pre: pre.get("data-brmark-lang") or None)
         super().__init__(**options)
 
+    convert_mark = abstract_inline_conversion(lambda self: "==")
+
+    def convert_img(self, el, text, *args, **kwargs):
+        formula = formula_from_url(el.get("src") or "")
+        if formula is not None:
+            return formula_markdown(*formula)  # o LaTeX exatamente como foi escrito
+        return super().convert_img(el, text, *args, **kwargs)
+
     def escape(self, text, *args, **kwargs):
         text = super().escape(text, *args, **kwargs)
         if not text:
             return text
+        if "$" in text:
+            # "$" que formariam uma fórmula ao reabrir (raro: "R$ 10" não forma).
+            text = _MATH_TEXT_RE.sub(lambda match: match.group(0).replace("$", "\\$"), text)
+        if "==" in text:
+            # "==" que formariam marca-texto ao reabrir ("a == b" não forma).
+            text = _HIGHLIGHT_TEXT_RE.sub(lambda match: "\\=\\=" + match.group(1) + "\\=\\=", text)
         text = text.replace("`", "\\`")
         text = text.replace("~~", "\\~\\~")
         text = re.sub(r"\[(?=[^\]\n]*\]\()", r"\\[", text)
@@ -754,7 +814,7 @@ def _format_markdown_table(grid, aligns):
     return "\n".join(lines)
 
 
-def _table_to_markdown(table, br_token):
+def _table_to_markdown(table, br_token, replacements=None):
     """Converte um elemento <table> (BeautifulSoup) em tabela Markdown (GFM)."""
     rows = [tr for tr in table.find_all("tr") if tr.find_parent("table") is table]
     grid, aligns, covered = [], {}, set()
@@ -766,7 +826,10 @@ def _table_to_markdown(table, br_token):
                 col += 1
             if r == 0:
                 aligns[col] = _cell_alignment(cell)
-            row.append(_cell_to_markdown(cell, r == 0, br_token))
+            text = _cell_to_markdown(cell, r == 0, br_token)
+            for old, new in (replacements or {}).items():
+                text = text.replace(old, new)
+            row.append(text)
             colspan, rowspan = _int_attr(cell, "colspan"), _int_attr(cell, "rowspan")
             # Células mescladas não existem no Markdown: completa com vazias.
             row.extend([""] * (colspan - 1))
@@ -787,12 +850,14 @@ def _table_to_markdown(table, br_token):
     return _format_markdown_table(grid, [aligns.get(c) for c in range(columns)])
 
 
-def extract_tables(body):
+def extract_tables(body, replacements=None):
     """Troca as tabelas do HTML por marcadores e as converte em Markdown.
 
     Retorna ``(html, tabelas)``: o HTML com cada tabela substituída por um
     parágrafo-marcador e o dicionário marcador -> tabela Markdown. Os
     marcadores atravessam o markdownify intactos e depois são substituídos.
+    ``replacements``: marcadores no texto das células trocados antes de medir
+    as colunas (ex.: referências de notas de rodapé).
     """
     if "<table" not in body.lower():
         return body, {}
@@ -803,7 +868,7 @@ def extract_tables(body):
         if table.find_parent("table") is not None:
             continue
         token = "brmarktable" + uuid.uuid4().hex
-        tables[token] = _table_to_markdown(table, br_token)
+        tables[token] = _table_to_markdown(table, br_token, replacements)
         placeholder = soup.new_tag("p")
         placeholder.string = token
         table.replace_with(placeholder)
@@ -935,6 +1000,13 @@ def _clean_block_format(old, in_list):
         for prop in (CODE_LANGUAGE_PROPERTY, CODE_BLOCK_ID_PROPERTY):
             if old.hasProperty(prop):
                 clean.setProperty(prop, old.property(prop))
+    # Nota de rodapé e lista de definição (ver apply_block_marks).
+    if old.hasProperty(FOOTNOTE_PROPERTY):
+        clean.setProperty(FOOTNOTE_PROPERTY, old.property(FOOTNOTE_PROPERTY))
+    if old.hasProperty(DEFINITION_PROPERTY):
+        clean.setProperty(DEFINITION_PROPERTY, old.property(DEFINITION_PROPERTY))
+        if definition_role(old) == "dd":
+            clean.setLeftMargin(DEFINITION_INDENT)
     if _is_quote(old):
         clean.setLeftMargin(QUOTE_MARGIN)
         clean.setRightMargin(QUOTE_MARGIN)
@@ -962,6 +1034,8 @@ def _clean_char_format(old, heading_level=0, code=False):
         clean.setFontStrikeOut(True)
     if code:
         clean.setFontFamilies(["monospace"])
+    if is_highlight(old) and not code:
+        clean.merge(highlight_format())
     return clean
 
 
@@ -1055,7 +1129,8 @@ def sanitize_pasted_document(document, base_dir=None):
         for fragment in _fragments(block):
             fmt = fragment.charFormat()
             if fmt.isImageFormat():
-                remove = _local_image_path(fmt.toImageFormat().name(), base_dir) is None
+                name = fmt.toImageFormat().name()
+                remove = not name.startswith(FORMULA_URL_PREFIX) and _local_image_path(name, base_dir) is None
             else:
                 remove = set(fragment.text()) == {_OBJECT_CHAR}
             if remove:
@@ -1195,8 +1270,16 @@ def _keep_markdown_extras(old, clean):
     """
     if old.isAnchor():
         for prop in _LINK_PROPERTIES:
-            if old.hasProperty(prop):
+            if not old.hasProperty(prop):
+                continue
+            if prop == QTextFormat.Property.AnchorName:
+                # Lista de nomes (ex.: as notas de rodapé): o setProperty
+                # genérico do PyQt não aceita a lista (o programa fechava).
+                clean.setAnchorNames(old.anchorNames())
+            else:
                 clean.setProperty(prop, old.property(prop))
+        if old.anchorHref().startswith(FOOTNOTE_HREF_PREFIX):
+            clean.setVerticalAlignment(QTextCharFormat.VerticalAlignment.AlignSuperScript)
     families = old.fontFamilies() if old.hasProperty(QTextFormat.Property.FontFamilies) else None
     if families and any("mono" in family.lower() for family in families):
         clean.setFontFamilies(families)
@@ -1243,8 +1326,13 @@ def _clean_formats(document, cursor, loaded=False):
             if loaded:
                 _keep_markdown_extras(fmt, clean)
             elif fmt.isAnchor() and fmt.anchorHref():
-                # Links colados ficam, com o visual padrão de link do tema.
-                clean.merge(link_format(fmt.anchorHref()))
+                # Links colados ficam, com o visual padrão de link do tema
+                # (a referência de nota de rodapé continua sobrescrita).
+                href = fmt.anchorHref()
+                if href.startswith(FOOTNOTE_HREF_PREFIX):
+                    clean.merge(footnote_reference_format(href[len(FOOTNOTE_HREF_PREFIX):]))
+                else:
+                    clean.merge(link_format(href))
             if not _same_format(clean, fmt):
                 runs.append((fragment.position(), fragment.length(), clean))
         changes.append((block.position(), old, block_fmt, block.charFormat(), block_char, runs))
@@ -1370,6 +1458,8 @@ li.task { list-style: none; }
 li.task input { margin: 0 .45em 0 -1.5em; }
 hr { border: none; border-top: 1px solid #888888; margin: 2em 0; }
 img { max-width: 100%; }
+.math-display { text-align: center; margin: 1em 0; overflow-x: auto; }
+mark { background: #ffe76a; color: #1f2328; padding: 0 .1em; border-radius: 2px; }
 @media (prefers-color-scheme: dark) {
   body { color: #e6e6e6; background: #141618; }
   a { color: #4aa8ff; }
@@ -1403,7 +1493,7 @@ def _rebase_relative_urls(body, source_dir, target_dir):
 
 def markdown_to_export_html(markdown_text, title, source_dir=None, target_dir=None):
     """Página HTML completa (com estilo) a partir do Markdown do documento."""
-    body = new_markdown(highlight=True).convert(markdown_text)
+    body = new_markdown(highlight=True, export=True).convert(markdown_text)
     # Tarefas: caixas de seleção clicáveis no navegador (a marcação feita na
     # página não volta para o arquivo).
     body = _TASK_UNCHECKED_RE.sub(r'<li class="task">\1<input type="checkbox"> ', body)
@@ -1443,6 +1533,17 @@ def export_pdf(document, path, title):
 
     copy = document.clone()
     copy.setBaseUrl(document.baseUrl())  # imagens com caminho relativo
+    # Fórmulas: em preto e em alta resolução (nítidas na impressão).
+    formulas = set(formula_names(copy))
+    for name in formulas:
+        tex, display = formula_from_url(name)
+        pixel_size, x_height = formula_metrics(copy.defaultFont(), display)
+        copy.addResource(
+            QTextDocument.ResourceType.ImageResource.value, QUrl(name),
+            render_formula(tex, display, QColor(Qt.GlobalColor.black), pixel_size, 4.0, x_height),
+        )
+    if formulas:
+        copy.markContentsDirty(0, copy.characterCount())
     copy.setDocumentMargin(0)
     copy.setPageSize(QSizeF(width, height))
     # Blocos de código: cores para papel branco e o mesmo fundo do editor.
@@ -1659,6 +1760,7 @@ _AUTO_BLOCK_RULES = [
     (re.compile(r"^(\d{1,9})[.)] $"), "numbered"),
     (re.compile(r"^\[([ xX])\] $"), "task"),
     (re.compile(r"^> $"), "quote"),
+    (re.compile(r"^: $"), "definition"),
 ]
 # Regras de texto: o gatilho é o caractere de fechamento. Para cada um, os
 # padrões (testados no texto da linha antes do cursor), o tipo e o tamanho
@@ -1674,6 +1776,7 @@ _AUTO_INLINE_RULES = {
         (re.compile(r"(?<![\w\\])_(?![\s_])([^_]+?)(?<![\s\\])_$"), "italic", 1),
     ],
     "~": [(re.compile(r"(?<![~\\])~~(?![\s~])(.+?)(?<![\s~\\])~~$"), "strike", 2)],
+    "=": [(re.compile(r"(?<![=\\])==(?![\s=])(.+?)(?<![\s=\\])==$"), "mark", 2)],
     "`": [(re.compile(r"(?<![`\\])`([^`]+)`$"), "code", 1)],
     ")": [(re.compile(r"(?<![!\\])\[([^\]]+)\]\(([^()\s]+)\)$"), "link", 1)],
 }
@@ -1708,6 +1811,8 @@ _HL_LINK_RE = re.compile(r"(!?\[)([^\]]*)(\]\()([^)\s]*)((?:\s+\"[^\"]*\")?\))")
 _HL_AUTOLINK_RE = re.compile(r"<(?:https?|ftp|mailto):[^>\s]+>")
 _HL_BOLD_RE = re.compile(r"(\*\*|__)(?=\S)(.+?)(?<=\S)\1")
 _HL_STRIKE_RE = re.compile(r"(~~)(?=\S)(.+?)(?<=\S)~~")
+_HL_MARK_RE = re.compile(r"(==)(?=[^\s=])(.+?)(?<=[^\s=])==")
+_HL_MATH_RE = re.compile(f"(?:{_MATH_DISPLAY_PATTERN})|(?:{_MATH_INLINE_PATTERN})")
 _HL_ITALIC_RE = re.compile(
     r"(?<![\w*\\])(\*)(?=[^\s*])(.+?)(?<=[^\s*\\])\*(?!\*)"
     r"|(?<![\w\\])(_)(?=[^\s_])(.+?)(?<=[^\s_\\])_(?!\w)"
@@ -1735,10 +1840,10 @@ class MarkdownHighlighter(QSyntaxHighlighter):
     linhas seguintes (o código é colorido pelo Pygments, como na aba Visual).
     """
 
-    NORMAL, IN_BACKTICKS, IN_TILDES = 0, 1, 2
+    NORMAL, IN_BACKTICKS, IN_TILDES, IN_MATH = 0, 1, 2, 3
     # Marcações por caractere, combinadas num formato no fim.
-    HEADING, BOLD, ITALIC, STRIKE, CODE, LINK, MARKER, QUOTE, DIM, CODE_BLOCK = (
-        1 << i for i in range(10)
+    HEADING, BOLD, ITALIC, STRIKE, CODE, LINK, MARKER, QUOTE, DIM, CODE_BLOCK, MARK, MATH = (
+        1 << i for i in range(12)
     )
 
     def __init__(self, document):
@@ -1761,6 +1866,7 @@ class MarkdownHighlighter(QSyntaxHighlighter):
         self._dim = _mix(text, base, 0.5)
         self._quote = _mix(text, base, 0.75)
         self._token_formats = code_token_formats(base, text)
+        self._math = _readable(QColor("#56b6c2" if dark else "#0b7285"), base, text)
         self._formats.clear()
         self._fence = None
 
@@ -1791,6 +1897,10 @@ class MarkdownHighlighter(QSyntaxHighlighter):
                 fmt.setFontItalic(True)
             if flags & self.STRIKE:
                 fmt.setFontStrikeOut(True)
+            if flags & self.MATH:  # fórmula: o LaTeX não é Markdown
+                fmt.setForeground(self._math)
+            if flags & self.MARK:  # marca-texto: fundo amarelo translúcido
+                fmt.setBackground(QColor(255, 231, 106, 95))
             if flags & self.DIM:
                 fmt.setForeground(self._dim)
             self._formats[flags] = fmt
@@ -1805,6 +1915,23 @@ class MarkdownHighlighter(QSyntaxHighlighter):
 
         state = self.previousBlockState()
         kind = state & 3 if state > 0 else self.NORMAL
+        if kind == self.IN_MATH:
+            # Fórmula em bloco de várias linhas ($$ ... $$), até o "$$" ou até
+            # o fim do parágrafo.
+            mark(0, len(text), self.MATH)
+            closing = text.find("$$")
+            if closing != -1:
+                mark(closing, closing + 2, self.DIM)
+            self.setCurrentBlockState(self.IN_MATH if closing == -1 and text.strip() else self.NORMAL)
+            self._apply(text, flags)
+            return
+        opening = text.find("$$")
+        if text.lstrip().startswith("$$") and text.find("$$", opening + 2) == -1:
+            mark(0, len(text), self.MATH)
+            mark(opening, opening + 2, self.DIM)
+            self.setCurrentBlockState(self.IN_MATH)
+            self._apply(text, flags)
+            return
         fence = _HL_FENCE_RE.match(text)
         if kind in (self.IN_BACKTICKS, self.IN_TILDES):
             fence_char = "`" if kind == self.IN_BACKTICKS else "~"
@@ -1883,6 +2010,13 @@ class MarkdownHighlighter(QSyntaxHighlighter):
                 mark(match.start(1), match.end(1), self.DIM)
                 mark(match.end() - len(match.group(1)), match.end(), self.DIM)
                 protect(match.start(), match.end())
+        for match in _HL_MATH_RE.finditer(text):
+            if free(match.start(), match.end() - 1):
+                size = 2 if text.startswith("$$", match.start()) else 1
+                mark(match.start(), match.end(), self.MATH)
+                mark(match.start(), match.start() + size, self.DIM)
+                mark(match.end() - size, match.end(), self.DIM)
+                protect(match.start(), match.end())
         for match in _HL_LINK_RE.finditer(text):
             if free(match.start(), match.end() - 1):
                 mark(match.start(2), match.end(2), self.LINK)
@@ -1895,7 +2029,7 @@ class MarkdownHighlighter(QSyntaxHighlighter):
                 if free(match.start(), match.end() - 1):
                     mark(match.start(), match.end(), self.LINK if pattern is _HL_AUTOLINK_RE else self.DIM)
                     protect(match.start(), match.end())
-        for pattern, flag in ((_HL_BOLD_RE, self.BOLD), (_HL_STRIKE_RE, self.STRIKE)):
+        for pattern, flag in ((_HL_BOLD_RE, self.BOLD), (_HL_STRIKE_RE, self.STRIKE), (_HL_MARK_RE, self.MARK)):
             for match in pattern.finditer(text):
                 size = len(match.group(1))
                 if free(match.start(), match.end() - 1):
@@ -2407,6 +2541,10 @@ class CodeBlockHighlighter(QSyntaxHighlighter):
         # Evita medir o bloco de novo a cada linha dele até a próxima edição.
         self._too_big = None
         self._formats = {}
+        # Abreviações do documento (VisualTextEdit.set_abbreviations).
+        self.abbreviations_re = None
+        self._abbreviation_format = QTextCharFormat()
+        self._abbreviation_format.setUnderlineStyle(QTextCharFormat.UnderlineStyle.DotLine)
         self.update_colors()
 
     def update_colors(self):
@@ -2433,6 +2571,11 @@ class CodeBlockHighlighter(QSyntaxHighlighter):
             self._group = None  # uma linha do bloco em cache deixou de ser código
         if group is None:
             self.setCurrentBlockState(-1)
+            if self.abbreviations_re is not None and not fmt.nonBreakableLines():
+                offsets = _utf16_offsets(text)
+                for match in self.abbreviations_re.finditer(text):
+                    start, end = (offsets[match.start()], offsets[match.end()]) if offsets else match.span()
+                    self.setFormat(start, end - start, self._abbreviation_format)
             return
         index = block.blockNumber() - group.first
         for start, size, category in group.ranges[index]:
@@ -2569,6 +2712,602 @@ class CodeLanguageDialog(QDialog):
         return clean_code_language(self.combo.currentText())
 
 
+# ---------------------------------------------------------------------- #
+# Sintaxe estendida: notas de rodapé, definições, abreviações e fórmulas
+# ---------------------------------------------------------------------- #
+# Notas de rodapé ([^1]) e listas de definição (Termo / ":   definição") vêm
+# do Python-Markdown ("extra"). Na aba Visual, cada parágrafo de uma nota ou
+# definição guarda no próprio formato o que é (como os blocos de código).
+# Abreviações (*[HTML]: ...) valem para o documento todo e ficam em
+# VisualTextEdit.abbreviations. Fórmulas ($...$ e $$...$$) viram imagens
+# desenhadas na hora, cujo nome guarda o LaTeX exatamente como foi escrito.
+FOOTNOTE_PROPERTY = QTextFormat.Property.UserProperty + 3
+DEFINITION_PROPERTY = QTextFormat.Property.UserProperty + 4
+DEFINITION_INDENT = 30
+FOOTNOTE_HREF_PREFIX = "#fn:"
+# Estado de parágrafo das marcas de notas e definições no HTML (os blocos de
+# código usam números pequenos, ver mark_code_blocks).
+_BLOCK_MARK_BASE = 1_000_000
+_BLOCK_MARK_TAG_RE = re.compile(r"<(\w+)\b([^>]*?-qt-user-state:\s*(\d+)[^>]*)>")
+_TAG_ATTRIBUTES_RE = re.compile(r"<\w+\b([^>]*)>")
+_USER_STATE_ATTR_RE = re.compile(r"-qt-user-state:\s*(\d+)")
+_BRMARK_ATTR_RE = re.compile(r'\bdata-brmark="([^"]*)"')
+_ABBREVIATIONS_COMMENT_RE = re.compile(r"<!--brmark-abbreviations:([A-Za-z0-9_=-]*)-->")
+_ABBREVIATION_LINE_RE = re.compile(r"^\*\[([^\]\n]+)\]:[ \t]*(.*)$")
+_FENCE_LINE_RE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
+FORMULA_URL_PREFIX = "brmark-math:"
+
+
+# Marca-texto (==texto==): fundo amarelo e texto escuro, legíveis nos dois temas.
+HIGHLIGHT_BACKGROUND = QColor("#ffe76a")
+HIGHLIGHT_FOREGROUND = QColor("#1f2328")
+HIGHLIGHT_PROPERTY = QTextFormat.Property.UserProperty + 5
+_HIGHLIGHT_PATTERN = r"(?<![=\\])==(?=[^\s=])(.+?)(?<=[^\s=\\])==(?!=)"
+_HIGHLIGHT_TEXT_RE = re.compile(_HIGHLIGHT_PATTERN, re.S)
+_HIGHLIGHT_STYLE_RE = re.compile(r"background-color:\s*" + HIGHLIGHT_BACKGROUND.name(), re.I)
+
+
+def highlight_format():
+    fmt = QTextCharFormat()
+    fmt.setBackground(HIGHLIGHT_BACKGROUND)
+    fmt.setForeground(HIGHLIGHT_FOREGROUND)
+    fmt.setProperty(HIGHLIGHT_PROPERTY, True)
+    return fmt
+
+
+def is_highlight(fmt):
+    """Marca-texto: o do próprio BrMark (vindo do arquivo ou de uma cópia).
+    Outros fundos coloridos não são Markdown e saem ao colar/abrir."""
+    if fmt.boolProperty(HIGHLIGHT_PROPERTY):
+        return True
+    if not fmt.hasProperty(QTextFormat.Property.BackgroundBrush):
+        return False
+    brush = fmt.background()
+    return brush.style() != Qt.BrushStyle.NoBrush and brush.color().rgb() == HIGHLIGHT_BACKGROUND.rgb()
+
+
+def without_highlight(fmt):
+    plain = QTextCharFormat(fmt)
+    plain.clearBackground()
+    plain.clearForeground()
+    plain.clearProperty(HIGHLIGHT_PROPERTY)
+    return plain
+
+
+class HighlightInlineProcessor(InlineProcessor):
+    """==texto== do Markdown: <mark> na página exportada; no editor, o fundo
+    e a cor que a aba Visual reconhece (is_highlight)."""
+
+    def __init__(self, pattern, md, export):
+        super().__init__(pattern, md)
+        self.export = export
+
+    def handleMatch(self, match, data):
+        if self.export:
+            element = etree.Element("mark")
+        else:
+            element = etree.Element("span")
+            element.set("style", f"background-color:{HIGHLIGHT_BACKGROUND.name()}; color:{HIGHLIGHT_FOREGROUND.name()}")
+        element.text = match.group(1)
+        return element, match.start(0), match.end(0)
+
+
+def footnote_label(block_format):
+    return block_format.stringProperty(FOOTNOTE_PROPERTY)
+
+
+def definition_role(block_format):
+    """ "dt" (termo), "dd" (definição) ou "" (parágrafo comum)."""
+    return block_format.stringProperty(DEFINITION_PROPERTY)
+
+
+def footnote_reference_format(label):
+    """Referência de nota: número sobrescrito com link para a nota."""
+    fmt = link_format(FOOTNOTE_HREF_PREFIX + label)
+    fmt.setVerticalAlignment(QTextCharFormat.VerticalAlignment.AlignSuperScript)
+    return fmt
+
+
+def mark_extended_blocks(html):
+    """HTML do Python-Markdown -> parágrafos de notas e definições marcados.
+
+    As notas ficam no fim, numa lista; a linha (<hr>) e o "↩" que o
+    Python-Markdown acrescenta não fazem parte do texto e saem. Cada
+    parágrafo leva no estado (``-qt-user-state``) o número da marca, que
+    ``apply_block_marks`` lê depois do ``setHtml``.
+    """
+    if 'class="footnote"' not in html and "<dl>" not in html:
+        return html
+    soup = BeautifulSoup(html, "html.parser")
+    numbers = itertools.count(_BLOCK_MARK_BASE)
+
+    def mark(tag, value):
+        tag["style"] = f"-qt-user-state:{next(numbers)};" + (tag.get("style") or "")
+        tag["data-brmark"] = value
+
+    for box in soup.find_all("div", class_="footnote"):
+        for line in box.find_all("hr", recursive=False):
+            line.decompose()
+        for item in box.find_all("li", id=re.compile(r"^fn:")):
+            label = item["id"][3:]
+            for back in item.find_all("a", class_="footnote-backref"):
+                before = back.previous_sibling
+                if isinstance(before, NavigableString) and before.endswith("\xa0"):
+                    before.replace_with(before[:-1])
+                back.decompose()
+            for paragraph in item.find_all("p", recursive=False) or [item]:
+                mark(paragraph, "fn:" + label)
+    for box in soup.find_all("dl"):
+        for item in box.find_all(["dt", "dd"], recursive=False):
+            for paragraph in item.find_all("p", recursive=False) or [item]:
+                mark(paragraph, item.name)
+    return str(soup)
+
+
+def apply_block_marks(document, html):
+    """Depois do setHtml: o que cada parágrafo marcado é (nota ou definição)."""
+    marks = {}
+    for match in _TAG_ATTRIBUTES_RE.finditer(html):  # atributos em qualquer ordem
+        state = _USER_STATE_ATTR_RE.search(match.group(1))
+        value = _BRMARK_ATTR_RE.search(match.group(1))
+        if state and value and int(state.group(1)) >= _BLOCK_MARK_BASE:
+            marks[int(state.group(1))] = unescape_html(value.group(1))
+    if not marks:
+        return
+    found = []
+    for block in _iter_blocks(document):
+        value = marks.get(block.userState())
+        if value is not None:
+            block.setUserState(-1)
+            found.append((block.position(), value))
+    cursor = QTextCursor(document)
+    for position, value in found:
+        cursor.setPosition(position)
+        fmt = cursor.blockFormat()
+        if value.startswith("fn:"):
+            fmt.setProperty(FOOTNOTE_PROPERTY, value[3:])
+        else:
+            fmt.setProperty(DEFINITION_PROPERTY, value)
+            fmt.setLeftMargin(DEFINITION_INDENT if value == "dd" else 0)
+        cursor.setBlockFormat(fmt)
+
+
+def extended_block_marks(document):
+    """[(nº do parágrafo, marca)] das notas e definições, em ordem."""
+    marks = []
+    for block in _iter_blocks(document):
+        fmt = block.blockFormat()
+        label = footnote_label(fmt)
+        role = definition_role(fmt)
+        if label:
+            marks.append((block.blockNumber(), "fn:" + label))
+        elif role:
+            marks.append((block.blockNumber(), role))
+    return marks
+
+
+def tag_block_marks(html, values):
+    """Põe a marca (data-brmark) em cada tag com o estado de parágrafo dela."""
+
+    def tagged(match):
+        index = int(match.group(3)) - _BLOCK_MARK_BASE
+        if not 0 <= index < len(values):
+            return match.group(0)
+        value = escape_html(values[index], quote=True)
+        return f'<{match.group(1)}{match.group(2)} data-brmark="{value}">'
+
+    return _BLOCK_MARK_TAG_RE.sub(tagged, html)
+
+
+def split_document_extras(body):
+    """Prepara o HTML do editor para o Markdown.
+
+    Devolve (HTML, notas, referências, abreviações): as notas (rótulo ->
+    parágrafos em HTML) e as abreviações vão no fim do Markdown; cada
+    referência de nota vira um marcador trocado por ``[^rótulo]`` no fim
+    (o rótulo não pode ser escapado). Termos e definições viram <dl>.
+    """
+    if "data-brmark=" not in body and FOOTNOTE_HREF_PREFIX not in body and "brmark-abbreviations" not in body:
+        return body, {}, {}, {}
+    soup = BeautifulSoup(body, "html.parser")
+    abbreviations = {}
+    for comment in soup.find_all(string=lambda s: isinstance(s, Comment)):
+        if comment.startswith("brmark-abbreviations:"):
+            abbreviations = abbreviations_from_html(f"<!--{comment}-->")
+            comment.extract()
+    references = {}
+    for anchor in soup.find_all("a", href=re.compile("^" + re.escape(FOOTNOTE_HREF_PREFIX))):
+        token = f"BRMARKFOOTNOTE{len(references)}REF"
+        references[token] = anchor["href"][len(FOOTNOTE_HREF_PREFIX):]
+        anchor.replace_with(token)
+    notes = {}
+    for tag in soup.find_all(attrs={"data-brmark": re.compile(r"^fn:")}):
+        notes.setdefault(tag["data-brmark"][3:], []).append(tag.decode_contents())
+        tag.decompose()
+    for box in soup.find_all(["ol", "ul"]):
+        if box.find("li") is None:
+            box.decompose()
+    for tag in soup.find_all(attrs={"data-brmark": ["dt", "dd"]}):
+        tag.name, tag.attrs = tag["data-brmark"], {}
+    for item in soup.find_all(["dt", "dd"]):
+        if item.parent is None or item.parent.name == "dl":
+            continue
+        box = soup.new_tag("dl")
+        item.insert_before(box)
+        node = item
+        while node is not None and node.name in ("dt", "dd"):
+            following = node.find_next_sibling()
+            box.append(node.extract())
+            node = following
+    return str(soup), notes, references, abbreviations
+
+
+def markdown_abbreviations(md, raw):
+    """Abreviações do documento (*[HTML]: ...), como o Python-Markdown leu."""
+    for extension in md.registeredExtensions:
+        if type(extension).__name__ == "AbbrExtension" and isinstance(getattr(extension, "abbrs", None), dict):
+            return dict(extension.abbrs)
+    # Python-Markdown < 3.6: lê as linhas de definição (fora do código).
+    found, fence = {}, None
+    for line in raw.splitlines():
+        match = _FENCE_LINE_RE.match(line)
+        if match and (fence is None or match.group(1)[0] == fence):
+            fence = None if fence else match.group(1)[0]
+            continue
+        definition = None if fence else _ABBREVIATION_LINE_RE.match(line)
+        if definition:
+            found[definition.group(1).strip()] = definition.group(2).strip()
+    return found
+
+
+def abbreviations_comment(abbreviations):
+    """Comentário HTML que leva as abreviações junto do documento."""
+    if not abbreviations:
+        return ""
+    data = base64.urlsafe_b64encode(json.dumps(abbreviations, ensure_ascii=False).encode()).decode()
+    return f"<!--brmark-abbreviations:{data}-->"
+
+
+def abbreviations_from_html(html):
+    match = _ABBREVIATIONS_COMMENT_RE.search(html)
+    if not match:
+        return {}
+    try:
+        return {str(k): str(v) for k, v in json.loads(base64.urlsafe_b64decode(match.group(1)).decode()).items()}
+    except (ValueError, TypeError, AttributeError):
+        return {}
+
+
+def abbreviations_markdown(abbreviations):
+    if not abbreviations:
+        return ""
+    return "\n\n" + "\n".join(f"*[{key}]: {value}" for key, value in abbreviations.items()) + "\n"
+
+
+def abbreviations_regex(abbreviations):
+    """Expressão que acha as abreviações como palavras inteiras (ou None)."""
+    keys = sorted((key for key in abbreviations if key), key=len, reverse=True)
+    if not keys:
+        return None
+    return re.compile(r"(?<!\w)(?:" + "|".join(re.escape(key) for key in keys) + r")(?!\w)")
+
+
+# --- Fórmulas -------------------------------------------------------------- #
+def formula_url(tex, display):
+    """Nome da imagem de uma fórmula: guarda o LaTeX intacto (base64)."""
+    data = base64.urlsafe_b64encode(tex.encode("utf-8")).decode()
+    return f"{FORMULA_URL_PREFIX}{'d' if display else 'i'}:{data}"
+
+
+def formula_from_url(name):
+    """(LaTeX, em bloco?) de uma imagem de fórmula, ou None."""
+    if not name.startswith(FORMULA_URL_PREFIX):
+        return None
+    try:
+        kind, data = name[len(FORMULA_URL_PREFIX):].split(":", 1)
+        return base64.urlsafe_b64decode(data.encode()).decode("utf-8"), kind == "d"
+    except (ValueError, UnicodeDecodeError):
+        return None
+
+
+def formula_markdown(tex, display):
+    return f"$${tex}$$" if display else f"${tex}$"
+
+
+def formula_rendering_available():
+    return ziamath is not None
+
+
+class MathInlineProcessor(InlineProcessor):
+    """$...$ e $$...$$ do Markdown.
+
+    No editor viram uma imagem cujo nome guarda o LaTeX (a aba Visual a
+    desenha, e ela volta ao arquivo exatamente como foi escrita). Ao exportar
+    HTML viram SVG (ou continuam texto, sem o desenhador).
+    """
+
+    def __init__(self, pattern, md, display, export):
+        super().__init__(pattern, md)
+        self.display, self.export = display, export
+
+    def handleMatch(self, match, data):
+        tex = match.group(1)
+        if not self.export:
+            element = etree.Element("img")
+            element.set("src", formula_url(tex, self.display))
+            return element, match.start(0), match.end(0)
+        svg = formula_svg(tex, self.display)
+        if svg is None:
+            element = etree.Element("span")
+            element.text = AtomicString(match.group(0))
+            return element, match.start(0), match.end(0)
+        return self.md.htmlStash.store(svg), match.start(0), match.end(0)
+
+
+def formula_svg(tex, display):
+    """SVG da fórmula para a página HTML exportada (ou None)."""
+    if ziamath is None:
+        return None
+    try:
+        math = ziamath.Latex(tex, size=18, color="currentColor", inline=not display)
+        svg = math.svg()
+        descent = -math.getyofst()
+    except Exception:
+        return None
+    if display:
+        return f'<div class="math-display">{svg}</div>'
+    return f'<span class="math" style="vertical-align:{-descent:.1f}px">{svg}</span>'
+
+
+def _formula_source_image(tex, color, pixel_size, display):
+    """Sem o desenhador (ou com LaTeX que ele não entende): o próprio texto."""
+    font = QFont("monospace")
+    font.setStyleHint(QFont.StyleHint.Monospace)
+    font.setPixelSize(max(int(pixel_size), 6))
+    metrics = QFontMetricsF(font)
+    text = formula_markdown(tex, display)
+    image = QImage(
+        max(int(metrics.horizontalAdvance(text)) + 2, 1),
+        max(int(metrics.height()) + 2, 1),
+        QImage.Format.Format_ARGB32_Premultiplied,
+    )
+    image.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(image)
+    painter.setFont(font)
+    painter.setPen(color)
+    painter.drawText(QPointF(1, 1 + metrics.ascent()), text)
+    painter.end()
+    return image, 1 + metrics.ascent()
+
+
+def render_formula(tex, display, color, pixel_size, ratio=1.0, x_height=None):
+    """Imagem (QImage) da fórmula, na cor do texto e na escala da tela.
+
+    Fórmula na linha (``x_height`` = altura do "x" da fonte do texto): a
+    imagem ganha folga em cima ou embaixo para que, alinhada ao meio pelo Qt,
+    a linha de base da fórmula caia na linha de base do texto.
+    """
+    image, ascent = None, 0.0
+    if ziamath is not None:
+        try:
+            math = ziamath.Latex(tex, size=pixel_size * ratio, color=color.name(), inline=not display)
+            _width, height = math.getsize()
+            descent = -math.getyofst()
+            buffer = QBuffer()
+            buffer.setData(QByteArray(math.svg().encode("utf-8")))
+            buffer.open(QIODevice.OpenModeFlag.ReadOnly)
+            image = QImageReader(buffer, b"svg").read()
+            if image.isNull():
+                image = None
+            else:
+                ascent = image.height() * (height - descent) / height if height else image.height()
+        except Exception:  # LaTeX que o desenhador não entende: mostra o texto
+            image = None
+    if image is None:
+        image, ascent = _formula_source_image(tex, color, pixel_size * ratio, display)
+    if not display and x_height:
+        # O Qt põe a linha de base a (altura + x/2) / 2 do topo (AlignMiddle).
+        gap = image.height() + x_height * ratio / 2 - 2 * ascent
+        top, bottom = (int(round(gap)), 0) if gap > 0 else (0, int(round(-gap)))
+        if top or bottom:
+            padded = QImage(image.width(), image.height() + top + bottom, QImage.Format.Format_ARGB32_Premultiplied)
+            padded.fill(Qt.GlobalColor.transparent)
+            painter = QPainter(padded)
+            painter.drawImage(0, top, image)
+            painter.end()
+            image = padded
+    image.setDevicePixelRatio(ratio)
+    return image
+
+
+def formula_metrics(font, display):
+    """(tamanho em pixels, altura do "x") da fórmula para a fonte do texto."""
+    pixel_size = QFontInfo(font).pixelSize() * (1.15 if display else 1.05)
+    return pixel_size, QFontMetricsF(font).xHeight()
+
+
+def formula_names(document):
+    """Nomes de imagem de todas as fórmulas do documento."""
+    names = []
+    for block in _iter_blocks(document):
+        for fragment in _fragments(block):
+            fmt = fragment.charFormat()
+            if fmt.isImageFormat() and fmt.toImageFormat().name().startswith(FORMULA_URL_PREFIX):
+                names.append(fmt.toImageFormat().name())
+    return names
+
+
+def prepare_formulas(document, cursor=None):
+    """Fórmulas na linha alinhadas ao texto; em bloco, no centro do parágrafo."""
+    cursor = cursor or QTextCursor(document)
+    for block in _iter_blocks(document):
+        fragments = list(_fragments(block))
+        for fragment in fragments:
+            fmt = fragment.charFormat()
+            if not fmt.isImageFormat():
+                continue
+            formula = formula_from_url(fmt.toImageFormat().name())
+            if formula is None:
+                continue
+            tex, display = formula
+            if display:
+                if len(fragments) == 1 and block.blockFormat().alignment() != Qt.AlignmentFlag.AlignHCenter:
+                    cursor.setPosition(block.position())
+                    block_fmt = cursor.blockFormat()
+                    block_fmt.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+                    cursor.setBlockFormat(block_fmt)
+            elif fmt.verticalAlignment() != QTextCharFormat.VerticalAlignment.AlignMiddle:
+                image = QTextImageFormat(fmt.toImageFormat())
+                image.setVerticalAlignment(QTextCharFormat.VerticalAlignment.AlignMiddle)
+                _select(cursor, fragment.position(), fragment.position() + fragment.length())
+                cursor.setCharFormat(image)
+
+
+class FormulaDialog(QDialog):
+    """Inserir/editar fórmula: o LaTeX, se é em bloco e a prévia ao vivo."""
+
+    def __init__(self, parent=None, tex="", display=False, editing=False, renderer=None):
+        super().__init__(parent)
+        self.setWindowTitle(self.tr("Edit Formula") if editing else self.tr("Insert Formula"))
+        self.renderer = renderer
+        self.source = QPlainTextEdit(tex)
+        mono = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
+        self.source.setFont(mono)
+        self.source.setMinimumSize(460, 90)
+        self.source.setTabChangesFocus(True)
+        self.display_check = QCheckBox(self.tr("&Display formula (centered, on its own line)"))
+        self.display_check.setChecked(display)
+        self.preview = QLabel()
+        self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.preview.setMinimumHeight(80)
+        self.preview.setAutoFillBackground(True)
+        self.preview.setBackgroundRole(QPalette.ColorRole.Base)
+        hint = QLabel(
+            self.tr("Examples: E=mc^2, \\frac{a}{b}, \\sqrt{x}, \\sum_{i=1}^{n} i, \\alpha")
+            if formula_rendering_available()
+            else self.tr("Install the ziamath package to see formulas drawn; the LaTeX is kept either way.")
+        )
+        hint.setWordWrap(True)
+        hint.setForegroundRole(QPalette.ColorRole.PlaceholderText)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        self.ok_button = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        self.ok_button.setText(self.tr("OK"))
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(self.tr("Cancel"))
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+
+        form = QFormLayout()
+        form.addRow(self.tr("&LaTeX:"), self.source)
+        layout = QVBoxLayout(self)
+        layout.addLayout(form)
+        layout.addWidget(self.display_check)
+        layout.addWidget(self.preview)
+        layout.addWidget(hint)
+        layout.addWidget(buttons)
+
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(200)
+        self._timer.timeout.connect(self._update_preview)
+        self.source.textChanged.connect(self._timer.start)
+        self.display_check.toggled.connect(self._timer.start)
+        self._update_preview()
+        self.source.setFocus()
+        self.source.selectAll()
+
+    def _update_preview(self):
+        tex, display = self.values()
+        self.ok_button.setEnabled(bool(tex))
+        if tex and self.renderer is not None:
+            self.preview.setPixmap(QPixmap.fromImage(self.renderer(tex, display)))
+        else:
+            self.preview.clear()
+
+    def values(self):
+        """(LaTeX, em bloco?): sem os "$" de fora; na linha, numa linha só."""
+        tex = self.source.toPlainText().strip()
+        while tex.startswith("$") and tex.endswith("$") and len(tex) > 1:
+            tex = tex[1:-1].strip()
+        display = self.display_check.isChecked()
+        if not display:
+            tex = " ".join(tex.split())
+        return tex, display
+
+
+class AbbreviationsDialog(QDialog):
+    """Abreviações do documento (*[HTML]: Hyper Text Markup Language)."""
+
+    def __init__(self, parent=None, abbreviations=None):
+        super().__init__(parent)
+        self.setWindowTitle(self.tr("Abbreviations"))
+        self.table = QTableWidget(0, 2)
+        self.table.setHorizontalHeaderLabels([self.tr("Abbreviation"), self.tr("Meaning")])
+        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self.table.verticalHeader().hide()
+        self.table.setMinimumSize(460, 220)
+        for key, value in (abbreviations or {}).items():
+            self._add_row(key, value)
+
+        add = QPushButton(QIcon.fromTheme("list-add"), self.tr("&Add"))
+        add.clicked.connect(lambda: self._add_row("", "", edit=True))
+        remove = QPushButton(QIcon.fromTheme("list-remove"), self.tr("&Remove"))
+        remove.clicked.connect(self._remove_rows)
+        row = QHBoxLayout()
+        row.addWidget(add)
+        row.addWidget(remove)
+        row.addStretch(1)
+
+        hint = QLabel(
+            self.tr("In the Visual tab, each abbreviation gets a dotted underline; hover it to see the meaning.")
+        )
+        hint.setWordWrap(True)
+        hint.setForegroundRole(QPalette.ColorRole.PlaceholderText)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText(self.tr("OK"))
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(self.tr("Cancel"))
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+
+        layout = QVBoxLayout(self)
+        layout.addWidget(self.table)
+        layout.addLayout(row)
+        layout.addWidget(hint)
+        layout.addWidget(buttons)
+        if not self.table.rowCount():
+            self._add_row("", "", edit=True)
+
+    def _add_row(self, key, value, edit=False):
+        row = self.table.rowCount()
+        self.table.insertRow(row)
+        self.table.setItem(row, 0, QTableWidgetItem(key))
+        self.table.setItem(row, 1, QTableWidgetItem(value))
+        if edit:
+            self.table.setCurrentCell(row, 0)
+            self.table.editItem(self.table.item(row, 0))
+
+    def _remove_rows(self):
+        for row in sorted({index.row() for index in self.table.selectedIndexes()}, reverse=True):
+            self.table.removeRow(row)
+
+    def values(self):
+        """Sigla -> significado (linhas sem sigla são ignoradas)."""
+        result = {}
+        for row in range(self.table.rowCount()):
+            key = (self.table.item(row, 0).text() if self.table.item(row, 0) else "").strip()
+            value = (self.table.item(row, 1).text() if self.table.item(row, 1) else "").strip()
+            key = re.sub(r"[\]\[\n]", "", key)  # "]" e "[" quebrariam o *[sigla]:
+            if key:
+                result[key] = value
+        return result
+
+
 class LinkDialog(QDialog):
     """Diálogo Inserir/Editar link: texto exibido e endereço."""
 
@@ -2666,6 +3405,160 @@ class InsertTableDialog(QDialog):
         return self.rows_spin.value(), self.columns_spin.value()
 
 
+# ---------------------------------------------------------------------- #
+# Painel lateral: arquivos, busca nos documentos e sumário
+# ---------------------------------------------------------------------- #
+DOCUMENT_PATTERNS = ["*.md", "*.markdown", "*.txt"]
+_DOCUMENT_EXTENSIONS = (".md", ".markdown", ".txt")
+_SKIPPED_FOLDERS = {"node_modules", "__pycache__"}
+SEARCH_MAX_RESULTS = 1000
+SEARCH_MAX_FILE_SIZE = 4 * 1024 * 1024
+_ATX_HEADING_RE = re.compile(r"^\s{0,3}(#{1,6})[ \t]+(.*?)[ \t]*#*[ \t]*$")
+
+
+def document_files(root):
+    """Documentos (.md, .markdown, .txt) da pasta e subpastas, em ordem;
+    pastas ocultas (.git, .venv...) ficam de fora."""
+    for folder, subfolders, names in os.walk(root):
+        subfolders[:] = sorted(
+            name for name in subfolders if not name.startswith(".") and name not in _SKIPPED_FOLDERS
+        )
+        for name in sorted(names, key=str.casefold):
+            if name.lower().endswith(_DOCUMENT_EXTENSIONS) and not name.startswith("."):
+                yield os.path.join(folder, name)
+
+
+class DocumentSearch(QThread):
+    """Busca um texto nos documentos de uma pasta, em segundo plano.
+
+    Emite ``found(geração, arquivo, [(linha, trecho, nº da ocorrência)])`` a
+    cada arquivo com resultados. ``texts``: arquivo -> texto a usar no lugar
+    do que está no disco (o documento aberto, com o que ainda não foi salvo).
+    """
+
+    found = pyqtSignal(int, str, list)
+
+    def __init__(self, generation, root, query, texts=None, parent=None):
+        super().__init__(parent)
+        self.generation, self.root, self.query = generation, root, query
+        self.texts = texts or {}
+        self.cancelled = False
+
+    def run(self):
+        needle, total = self.query.casefold(), 0
+        for path in document_files(self.root):
+            if self.cancelled or total >= SEARCH_MAX_RESULTS:
+                return
+            text = self.texts.get(os.path.abspath(path))
+            if text is None:
+                try:
+                    if os.path.getsize(path) > SEARCH_MAX_FILE_SIZE:
+                        continue
+                    with open(path, encoding="utf-8", errors="replace") as fh:
+                        text = fh.read()
+                except OSError:
+                    continue
+            matches, occurrence = [], 0
+            for number, line in enumerate(text.splitlines(), 1):
+                folded = line.casefold()
+                start = folded.find(needle)
+                while start != -1:
+                    matches.append((number, line.strip()[:200], occurrence))
+                    occurrence += 1
+                    start = folded.find(needle, start + len(needle))
+            if matches:
+                matches = matches[: SEARCH_MAX_RESULTS - total]
+                total += len(matches)
+                self.found.emit(self.generation, path, matches)
+
+
+def outline_from_document(document):
+    """Sumário da aba Visual: [(nível, título, nº do parágrafo)]."""
+    return [
+        (block.blockFormat().headingLevel(), block.text().strip(), block.blockNumber())
+        for block in _iter_blocks(document)
+        if block.blockFormat().headingLevel() and block.text().strip()
+    ]
+
+
+def outline_from_markdown(text):
+    """Sumário da aba Markdown: [(nível, título, nº da linha)] (fora do código)."""
+    entries, fence = [], None
+    for number, line in enumerate(text.split("\n")):
+        match = _FENCE_LINE_RE.match(line)
+        if match and (fence is None or match.group(1)[0] == fence):
+            fence = None if fence else match.group(1)[0]
+            continue
+        heading = None if fence else _ATX_HEADING_RE.match(line)
+        if heading and heading.group(2).strip():
+            entries.append((len(heading.group(1)), heading.group(2).strip(), number))
+    return entries
+
+
+# ---------------------------------------------------------------------- #
+# Contador de palavras e modo foco
+# ---------------------------------------------------------------------- #
+READING_WORDS_PER_MINUTE = 200
+# Chinês e japonês não separam palavras por espaço: cada ideograma/kana conta.
+_CJK_CHAR_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
+_WORD_RE = re.compile(r"[^\W_]+(?:['’-][^\W_]+)*")
+
+
+def text_statistics(text):
+    """(palavras, caracteres) do texto; caracteres sem as quebras de linha."""
+    text = text.replace(_OBJECT_CHAR, "").replace(_PARAGRAPH_SEPARATOR_CHAR, "\n")
+    ideograms = len(_CJK_CHAR_RE.findall(text))
+    words = len(_WORD_RE.findall(_CJK_CHAR_RE.sub(" ", text))) + ideograms
+    characters = len(text.replace("\n", "").replace(_LINE_SEPARATOR_CHAR, ""))
+    return words, characters
+
+
+def paint_focus_veil(widget, top, bottom):
+    """Modo foco: esmaece o que está acima e abaixo do trecho atual."""
+    veil = QColor(widget.palette().color(QPalette.ColorRole.Base))
+    veil.setAlpha(170)
+    painter = QPainter(widget.viewport())
+    width, height = widget.viewport().width(), widget.viewport().height()
+    if top > 0:
+        painter.fillRect(QRectF(0, 0, width, top), veil)
+    if bottom < height:
+        painter.fillRect(QRectF(0, bottom, width, height - bottom), veil)
+    painter.end()
+
+
+class MarkdownTextEdit(QPlainTextEdit):
+    """Editor da aba Markdown (texto puro), com o modo foco: o parágrafo do
+    cursor (linhas seguidas sem linha em branco) fica em destaque."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.focus_mode = False
+        self.cursorPositionChanged.connect(self._refresh_focus)
+
+    def set_focus_mode(self, enabled):
+        self.focus_mode = bool(enabled)
+        self.viewport().update()
+
+    def _refresh_focus(self):
+        if self.focus_mode:
+            self.viewport().update()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if not self.focus_mode:
+            return
+        first = last = self.textCursor().block()
+        if first.text().strip():
+            while first.previous().isValid() and first.previous().text().strip():
+                first = first.previous()
+            while last.next().isValid() and last.next().text().strip():
+                last = last.next()
+        offset = self.contentOffset()
+        top = self.blockBoundingGeometry(first).translated(offset).top()
+        bottom = self.blockBoundingGeometry(last).translated(offset).bottom()
+        paint_focus_veil(self, top - 2, bottom + 2)
+
+
 class VisualTextEdit(QTextEdit):
     """Editor da aba Visual, com o comportamento de tabelas.
 
@@ -2683,6 +3576,8 @@ class VisualTextEdit(QTextEdit):
     """
 
     drawModeChanged = pyqtSignal(bool)
+    # Mudança no documento fora do texto (ex.: lista de abreviações).
+    extrasChanged = pyqtSignal()
     # Avisos curtos para a barra de status (ex.: Enter sem efeito na célula).
     notice = pyqtSignal(str)
 
@@ -2704,6 +3599,12 @@ class VisualTextEdit(QTextEdit):
         # Blocos de código: cores (só exibição), fundo e a etiqueta com a
         # linguagem (no bloco do cursor e no que está sob o mouse).
         self.code_highlighter = CodeBlockHighlighter(self.document())
+        # Abreviações do documento (*[HTML]: ...): sigla -> significado.
+        self.abbreviations = {}
+        # Modo foco: só o parágrafo (item, bloco de código, tabela) do cursor
+        # fica em destaque; o resto é esmaecido na tela.
+        self.focus_mode = False
+        self.cursorPositionChanged.connect(self._refresh_focus)
         self._code_hover = None  # nº de um parágrafo do bloco sob o mouse
         self._code_caret = None  # identidade do bloco do cursor (ou None)
         self._code_chips = []  # [(retângulo no viewport, nº de um parágrafo)]
@@ -2752,20 +3653,249 @@ class VisualTextEdit(QTextEdit):
             self.setHtml(html)
             document.setUndoRedoEnabled(False)
             try:
+                apply_block_marks(document, html)
                 apply_code_marks(document, html)
                 clean_loaded_document(document)
                 for table in list(iter_tables(document)):
                     style_table(table)
+                prepare_formulas(document)
             finally:
                 document.setUndoRedoEnabled(True)
+            self.set_abbreviations(abbreviations_from_html(html), rehighlight=False)
         finally:
             self.code_highlighter.suspended = False
         self.code_highlighter.rehighlight()
 
+    def set_abbreviations(self, abbreviations, rehighlight=True):
+        """Abreviações do documento: sublinhado pontilhado e dica na aba Visual."""
+        self.abbreviations = dict(abbreviations)
+        self.code_highlighter.abbreviations_re = abbreviations_regex(self.abbreviations)
+        if rehighlight:
+            self.code_highlighter.rehighlight()
+
+    def abbreviation_at(self, pos):
+        """(sigla, significado) da abreviação sob o ponto, ou None."""
+        pattern = self.code_highlighter.abbreviations_re
+        if pattern is None:
+            return None
+        cursor = self.cursorForPosition(pos)
+        block = cursor.block()
+        if block.blockFormat().nonBreakableLines():
+            return None
+        text = block.text()
+        offset = len(text.encode("utf-16-le")[: 2 * cursor.positionInBlock()].decode("utf-16-le", "ignore"))
+        for match in pattern.finditer(text):
+            if match.start() <= offset <= match.end():
+                return match.group(0), self.abbreviations.get(match.group(0), "")
+        return None
+
+    def edit_abbreviations(self):
+        """Inserir → Abreviações...: edita a lista do documento."""
+        dialog = AbbreviationsDialog(self.window(), self.abbreviations)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        values = dialog.values()
+        if values != self.abbreviations:
+            self.set_abbreviations(values)
+            self.extrasChanged.emit()
+
+    def insert_footnote(self):
+        """Inserir → Nota de rodapé: o número no cursor e a nota no fim do
+        documento, onde o cursor vai para escrever (um passo de desfazer)."""
+        document = self.document()
+        used = set()
+        for block in _iter_blocks(document):
+            used.add(footnote_label(block.blockFormat()))
+            for fragment in _fragments(block):
+                href = fragment.charFormat().anchorHref()
+                if href.startswith(FOOTNOTE_HREF_PREFIX):
+                    used.add(href[len(FOOTNOTE_HREF_PREFIX):])
+        number = 1
+        while str(number) in used:
+            number += 1
+        label = str(number)
+        cursor = self.textCursor()
+        cursor.beginEditBlock()
+        cursor.setPosition(cursor.selectionEnd())
+        cursor.insertText(label, footnote_reference_format(label))
+        end = QTextCursor(document)
+        end.movePosition(QTextCursor.MoveOperation.End)
+        last = document.lastBlock()
+        note = QTextBlockFormat()
+        note.setProperty(FOOTNOTE_PROPERTY, label)
+        if footnote_label(last.blockFormat()) and last.textList() is not None:
+            end.insertBlock()  # mais uma nota na lista do fim
+            end.setBlockCharFormat(QTextCharFormat())
+            end.setCharFormat(QTextCharFormat())
+        else:
+            end.insertBlock(QTextBlockFormat(), QTextCharFormat())
+            end.createList(QTextListFormat.Style.ListDecimal)
+        end.mergeBlockFormat(note)
+        cursor.endEditBlock()
+        self.setTextCursor(end)
+        self.ensureCursorVisible()
+
+    def _definition_enter(self):
+        """Enter num termo abre a definição dele; numa definição vazia, sai."""
+        cursor = self.textCursor()
+        block = cursor.block()
+        role = definition_role(block.blockFormat())
+        if not role or cursor.hasSelection():
+            return False
+        if not block.text().strip():
+            fmt = block.blockFormat()
+            fmt.clearProperty(DEFINITION_PROPERTY)
+            fmt.setLeftMargin(0)
+            cursor.setBlockFormat(fmt)
+            return True
+        if role == "dt" and cursor.atBlockEnd():
+            fmt = QTextBlockFormat(block.blockFormat())
+            fmt.setProperty(DEFINITION_PROPERTY, "dd")
+            fmt.setLeftMargin(DEFINITION_INDENT)
+            cursor.insertBlock(fmt)
+            self.setTextCursor(cursor)
+            return True
+        return False
+
+    def _paint_footnote_rule(self, painter, start, bottom):
+        """Linha curta acima das notas de rodapé (só na tela, como na página)."""
+        layout = self.document().documentLayout()
+        block = start
+        offset = self._scroll_offset()
+        while block.isValid():
+            rect = layout.blockBoundingRect(block)
+            if rect.top() > bottom:
+                break
+            if footnote_label(block.blockFormat()) and not footnote_label(block.previous().blockFormat()):
+                y = rect.top() - offset.y() - 6
+                color = _mix(self.palette().color(QPalette.ColorRole.Text), self.palette().color(QPalette.ColorRole.Base), 0.35)
+                painter.setPen(QPen(color, 1))
+                painter.drawLine(QPointF(4 - offset.x(), y), QPointF(4 - offset.x() + self.viewport().width() * 0.3, y))
+            block = block.next()
+
+    def footnote_block(self, label):
+        """Parágrafo da nota de rodapé com esse rótulo, ou None."""
+        for block in _iter_blocks(self.document()):
+            if footnote_label(block.blockFormat()) == label:
+                return block
+        return None
+
+    def loadResource(self, kind, url):
+        # Fórmulas: desenhadas na hora, na cor e no tamanho do texto.
+        formula = formula_from_url(url.toString())
+        if formula is not None and kind == QTextDocument.ResourceType.ImageResource.value:
+            return self.formula_image(*formula)
+        return super().loadResource(kind, url)
+
+    def formula_image(self, tex, display, color=None, ratio=None):
+        pixel_size, x_height = formula_metrics(self.document().defaultFont(), display)
+        return render_formula(
+            tex, display,
+            color or self.palette().color(QPalette.ColorRole.Text),
+            pixel_size,
+            ratio or self.viewport().devicePixelRatioF(),
+            x_height,
+        )
+
+    def refresh_formulas(self):
+        """Redesenha as fórmulas (ex.: o tema mudou a cor do texto)."""
+        document = self.document()
+        names = set(formula_names(document))
+        for name in names:
+            document.addResource(
+                QTextDocument.ResourceType.ImageResource.value, QUrl(name), self.formula_image(*formula_from_url(name))
+            )
+        if names:
+            document.markContentsDirty(0, document.characterCount())
+
+    def insert_formula(self, tex=None, display=False, cursor=None):
+        """Inserir → Fórmula: na linha, no cursor; em bloco, num parágrafo
+        centralizado só dela (um passo de desfazer)."""
+        cursor = QTextCursor(cursor or self.textCursor())
+        if cursor.blockFormat().nonBreakableLines():
+            self.notice.emit(self.tr("Formulas cannot be placed inside a code block."))
+            return False
+        if tex is None:
+            selected = cursor.selectedText().replace(_PARAGRAPH_SEPARATOR_CHAR, " ")
+            dialog = FormulaDialog(self.window(), selected, False, renderer=self.formula_image)
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                return False
+            tex, display = dialog.values()
+        if not tex:
+            return False
+        if display and cursor.currentTable() is not None:
+            display = False  # célula de tabela: uma linha só
+        fmt = QTextImageFormat()
+        fmt.setName(formula_url(tex, display))
+        cursor.beginEditBlock()
+        cursor.removeSelectedText()
+        if display:
+            if cursor.block().text().strip():
+                cursor.movePosition(QTextCursor.MoveOperation.EndOfBlock)
+                cursor.insertBlock(QTextBlockFormat(), QTextCharFormat())
+            cursor.insertImage(fmt)
+            block_fmt = cursor.blockFormat()
+            block_fmt.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+            cursor.setBlockFormat(block_fmt)
+        else:
+            fmt.setVerticalAlignment(QTextCharFormat.VerticalAlignment.AlignMiddle)
+            cursor.insertImage(fmt)
+        cursor.endEditBlock()
+        self.setTextCursor(cursor)
+        return True
+
+    def edit_formula(self, position):
+        """Duplo clique (ou botão direito) numa fórmula: o diálogo com o LaTeX."""
+        cursor = self._cursor_at(position)
+        cursor.movePosition(QTextCursor.MoveOperation.NextCharacter, QTextCursor.MoveMode.KeepAnchor)
+        fmt = cursor.charFormat()
+        formula = formula_from_url(fmt.toImageFormat().name()) if fmt.isImageFormat() else None
+        if formula is None:
+            return
+        dialog = FormulaDialog(self.window(), formula[0], formula[1], editing=True, renderer=self.formula_image)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        tex, display = dialog.values()
+        if (tex, display) == formula or not tex:
+            return
+        cursor.beginEditBlock()
+        if display == formula[1]:
+            image = QTextImageFormat(fmt.toImageFormat())
+            image.setName(formula_url(tex, display))
+            cursor.setCharFormat(image)
+        else:
+            cursor.removeSelectedText()
+            if not display:
+                block_fmt = cursor.blockFormat()
+                block_fmt.setAlignment(Qt.AlignmentFlag.AlignLeft)
+                cursor.setBlockFormat(block_fmt)
+            self.insert_formula(tex, display, cursor)
+        cursor.endEditBlock()
+
     def annotated_html(self):
-        """HTML do documento com a linguagem e os limites de cada bloco de
-        código marcados (para gerar o Markdown)."""
-        return annotate_code_html(self.toHtml(), code_block_marks(self.document().begin()))
+        """HTML do documento com o que o Markdown precisa e o Qt não exporta:
+        linguagem e limites dos blocos de código, notas de rodapé, termos e
+        definições, abreviações.
+
+        As notas e definições são marcadas numa cópia do documento (pelo
+        estado do parágrafo, que o Qt exporta), sem mexer no que está aberto.
+        """
+        document = self.document()
+        marks = extended_block_marks(document)
+        if marks:
+            copy = document.clone()
+            for block in _iter_blocks(copy):
+                block.setUserState(-1)
+            for index, (number, _value) in enumerate(marks):
+                copy.findBlockByNumber(number).setUserState(_BLOCK_MARK_BASE + index)
+            html = tag_block_marks(copy.toHtml(), [value for _number, value in marks])
+        else:
+            html = self.toHtml()
+        html = annotate_code_html(html, code_block_marks(document.begin()))
+        comment = abbreviations_comment(self.abbreviations)
+        if comment:
+            html = html.replace("</body>", comment + "</body>", 1)
+        return html
 
     def insert_table(self, rows, columns):
         """Insere uma tabela na posição do cursor."""
@@ -2984,7 +4114,9 @@ class VisualTextEdit(QTextEdit):
                 | Qt.KeyboardModifier.MetaModifier
             )
         )
-        if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and no_modifier and self._autoformat_enter():
+        if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and no_modifier and (
+            self._definition_enter() or self._autoformat_enter()
+        ):
             event.accept()
             return
         super().keyPressEvent(event)
@@ -3037,6 +4169,14 @@ class VisualTextEdit(QTextEdit):
                 "task": not block_fmt.headingLevel()
                 and not _is_quote(block_fmt)
                 and block_fmt.marker() == QTextBlockFormat.MarkerType.NoMarker,
+                # ": " logo abaixo de um termo (parágrafo comum) ou de outra definição.
+                "definition": plain
+                and block.previous().isValid()
+                and block.previous().textList() is None
+                and not block.previous().blockFormat().headingLevel()
+                and not block.previous().blockFormat().nonBreakableLines()
+                and bool(block.previous().text().strip())
+                and QTextCursor(block.previous()).currentTable() is None,
             }[kind]
             if not allowed:
                 return False
@@ -3052,6 +4192,16 @@ class VisualTextEdit(QTextEdit):
                 self.make_list(numbered=True, start=int(match.group(1)), cursor=edit)
             elif kind == "task":
                 self.make_task(checked=match.group(1) in "xX", cursor=edit)
+            elif kind == "definition":
+                previous = QTextCursor(block.previous())
+                if not definition_role(block.previous().blockFormat()):
+                    term = previous.blockFormat()
+                    term.setProperty(DEFINITION_PROPERTY, "dt")
+                    previous.setBlockFormat(term)
+                desc = edit.blockFormat()
+                desc.setProperty(DEFINITION_PROPERTY, "dd")
+                desc.setLeftMargin(DEFINITION_INDENT)
+                edit.setBlockFormat(desc)
             else:
                 self.toggle_quote(edit, on=True)
             edit.endEditBlock()
@@ -3093,6 +4243,8 @@ class VisualTextEdit(QTextEdit):
                 fmt.setFontStrikeOut(True)
             elif kind == "code":
                 fmt.setFontFamilies(["monospace"])
+            elif kind == "mark":
+                fmt = highlight_format()
             else:
                 fmt = link_format(normalize_href(match.group(2)))
             edit = QTextCursor(self.document())
@@ -3406,6 +4558,12 @@ class VisualTextEdit(QTextEdit):
         return url
 
     def open_link(self, href):
+        if href.startswith(FOOTNOTE_HREF_PREFIX):
+            block = self.footnote_block(href[len(FOOTNOTE_HREF_PREFIX):])
+            if block is not None:  # vai até a nota de rodapé
+                self.setTextCursor(QTextCursor(block))
+                self.ensureCursorVisible()
+                return
         if href.startswith("#"):
             self.notice.emit(self.tr("Links to sections of this document cannot be opened from here."))
             return
@@ -3428,7 +4586,18 @@ class VisualTextEdit(QTextEdit):
                 )
                 return True
             href = self.anchorAt(event.pos())
-            if href:
+            note = (
+                self.footnote_block(href[len(FOOTNOTE_HREF_PREFIX):])
+                if href.startswith(FOOTNOTE_HREF_PREFIX)
+                else None
+            )
+            abbreviation = None if href else self.abbreviation_at(event.pos())
+            if note is not None:
+                # Referência de nota: o texto da nota.
+                QToolTip.showText(event.globalPos(), note.text() or "…", self.viewport())
+            elif abbreviation is not None:
+                QToolTip.showText(event.globalPos(), f"{abbreviation[0]}: {abbreviation[1]}", self.viewport())
+            elif href:
                 QToolTip.showText(
                     event.globalPos(),
                     self.tr("{link}\nCtrl+click to open").format(link=href),
@@ -3656,11 +4825,17 @@ class VisualTextEdit(QTextEdit):
         if image is not None and not self.isReadOnly():
             position, image_fmt = image
             menu.addSeparator()
-            entries = (
-                ("edit-rename", self.tr("Image Description..."), lambda: self.edit_image_description(position)),
-                ("document-open", self.tr("Open Image"), lambda: self.open_link(image_fmt.name())),
-                ("edit-delete", self.tr("Remove Image"), lambda: self.remove_image(position)),
-            )
+            if formula_from_url(image_fmt.name()) is not None:
+                entries = (
+                    ("edit-rename", self.tr("Edit Formula..."), lambda: self.edit_formula(position)),
+                    ("edit-delete", self.tr("Remove Formula"), lambda: self.remove_image(position)),
+                )
+            else:
+                entries = (
+                    ("edit-rename", self.tr("Image Description..."), lambda: self.edit_image_description(position)),
+                    ("document-open", self.tr("Open Image"), lambda: self.open_link(image_fmt.name())),
+                    ("edit-delete", self.tr("Remove Image"), lambda: self.remove_image(position)),
+                )
             for icon, text, slot in entries:
                 action = menu.addAction(QIcon.fromTheme(icon), text)
                 action.triggered.connect(slot)
@@ -3688,6 +4863,14 @@ class VisualTextEdit(QTextEdit):
             cell = table.cellAt(cursor)
             row, column = cell.row(), cell.column()
             menu.addSeparator()
+            align_menu = menu.addMenu(QIcon.fromTheme("format-justify-center"), self.tr("Column Alignment"))
+            for icon, text, kind in (
+                ("format-justify-left", self.tr("Left"), "left"),
+                ("format-justify-center", self.tr("Center"), "center"),
+                ("format-justify-right", self.tr("Right"), "right"),
+            ):
+                action = align_menu.addAction(QIcon.fromTheme(icon), text)
+                action.triggered.connect(lambda _checked=False, k=kind: self.align_column(table, column, k))
             entries = (
                 ("edit-table-delete-row", self.tr("Delete Row"), lambda: self.delete_row(table, row)),
                 (
@@ -3747,6 +4930,73 @@ class VisualTextEdit(QTextEdit):
                 )
             )
         self.viewport().update()
+
+    def set_focus_mode(self, enabled):
+        self.focus_mode = bool(enabled)
+        self.viewport().update()
+
+    def _refresh_focus(self):
+        if self.focus_mode:
+            self.viewport().update()
+
+    def set_highlight(self, cursor, on):
+        """Aplica ou tira o marca-texto da seleção (ou da palavra do cursor)."""
+        if not cursor.hasSelection():
+            cursor.select(QTextCursor.SelectionType.WordUnderCursor)
+        if on:
+            cursor.mergeCharFormat(highlight_format())
+            self.mergeCurrentCharFormat(highlight_format())
+            return
+        start, end = cursor.selectionStart(), cursor.selectionEnd()
+        edit = QTextCursor(self.document())
+        edit.beginEditBlock()
+        block = self.document().findBlock(start)
+        while block.isValid() and block.position() <= end:
+            for fragment in list(_fragments(block)):
+                left = max(start, fragment.position())
+                right = min(end, fragment.position() + fragment.length())
+                if left < right and is_highlight(fragment.charFormat()):
+                    _select(edit, left, right)
+                    edit.setCharFormat(without_highlight(fragment.charFormat()))
+            block = block.next()
+        edit.endEditBlock()
+        self.setCurrentCharFormat(without_highlight(self.currentCharFormat()))
+
+    def _focus_rect(self):
+        """Trecho em destaque no modo foco (coordenadas do documento): o
+        parágrafo do cursor, o bloco de código inteiro ou a tabela inteira."""
+        cursor = self.textCursor()
+        document = self.document()
+        first = last = cursor.block()
+        table = cursor.currentTable()
+        if table is not None:
+            table = outermost_table(table)
+            first = document.findBlock(table.firstPosition())
+            last = document.findBlock(table.lastPosition())
+        elif first.blockFormat().nonBreakableLines():
+            first, last = code_block_range(first, limit=5000) or (first, last)
+        layout = document.documentLayout()
+        return layout.blockBoundingRect(first).united(layout.blockBoundingRect(last))
+
+    def align_column(self, table, column, alignment):
+        """Alinha a coluna inteira (vira :---, :---: ou ---: no Markdown)."""
+        flag = {
+            "left": Qt.AlignmentFlag.AlignLeft,
+            "center": Qt.AlignmentFlag.AlignHCenter,
+            "right": Qt.AlignmentFlag.AlignRight,
+        }[alignment]
+        cursor = QTextCursor(self.document())
+        cursor.beginEditBlock()
+        for row in range(table.rows()):
+            cell = table.cellAt(row, column)
+            if not _is_cell_origin(cell, row, column):
+                continue
+            for block in _cell_blocks(cell):
+                fmt = QTextBlockFormat()
+                fmt.setAlignment(flag)
+                cursor.setPosition(block.position())
+                cursor.mergeBlockFormat(fmt)
+        cursor.endEditBlock()
 
     def _on_code_caret_moved(self):
         fmt = self.textCursor().blockFormat()
@@ -3964,6 +5214,11 @@ class VisualTextEdit(QTextEdit):
         if self._draw_mode:
             event.accept()
             return
+        image = self._image_at(event.position().toPoint())
+        if image is not None and formula_from_url(image[1].name()) is not None and not self.isReadOnly():
+            self.edit_formula(image[0])  # duplo clique na fórmula: editar
+            event.accept()
+            return
         block = self._task_block_at(event.position().toPoint())
         if block is not None:
             # Como numa caixa de seleção comum: o 2º clique alterna de novo
@@ -4110,6 +5365,13 @@ class VisualTextEdit(QTextEdit):
             painter.end()
         else:
             self._code_chips = []
+        start = self.cursorForPosition(QPoint(0, 0)).block()
+        painter = QPainter(self.viewport())
+        self._paint_footnote_rule(painter, start, self._scroll_offset().y() + self.viewport().height())
+        painter.end()
+        if self.focus_mode and not self._draw_mode:
+            rect = self._focus_rect().translated(-self._scroll_offset())
+            paint_focus_veil(self, rect.top() - 4, rect.bottom() + 4)
         if not self._draw_mode or self._stroke is None:
             return
         start, end = self._stroke
@@ -4159,6 +5421,7 @@ class BrMarkWindow(QMainWindow):
 
         self._build_tabs()
         self._build_toolbar()
+        self._build_sidebar()
         self._build_menu()
         self._build_statusbar()
 
@@ -4168,6 +5431,14 @@ class BrMarkWindow(QMainWindow):
         # Estado inicial da barra de ferramentas (aba Visual ativa).
         self._update_toolbar_state(self.tabs.currentIndex())
         self._update_title()
+        # Preferências de exibição salvas (modo foco; painel lateral aberto,
+        # largura e lado).
+        settings = app_settings()
+        if settings.value("focusMode", False, type=bool):
+            self.set_focus_mode(True)
+        state = settings.value("windowState")
+        if isinstance(state, QByteArray) and not state.isEmpty():
+            self.restoreState(state)
 
     # ------------------------------------------------------------------ #
     # Construção da interface
@@ -4181,7 +5452,7 @@ class BrMarkWindow(QMainWindow):
         self.visual_edit.setAcceptRichText(True)
 
         # Aba 2: Modo Código (Markdown) com fonte monoespaçada de sistema.
-        self.markdown_edit = QPlainTextEdit()
+        self.markdown_edit = MarkdownTextEdit()
         mono = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
         if mono.family().lower() in ("", "monospace"):
             for family in ("Hack", "Fira Code", "DejaVu Sans Mono", "Monospace"):
@@ -4213,6 +5484,7 @@ class BrMarkWindow(QMainWindow):
         # Marca o documento como modificado quando o usuário edita qualquer aba
         # (edições programáticas durante a sincronização são ignoradas).
         self.visual_edit.textChanged.connect(self._on_text_changed)
+        self.visual_edit.extrasChanged.connect(self._on_text_changed)
         self.markdown_edit.textChanged.connect(self._on_text_changed)
 
     def _build_toolbar(self):
@@ -4243,6 +5515,7 @@ class BrMarkWindow(QMainWindow):
         self.act_bold = add("bold", self._on_bold, "Ctrl+B")
         self.act_italic = add("italic", self._on_italic, "Ctrl+I")
         self.act_strike = add("strike", self._on_strikethrough)
+        self.act_highlight = add("highlight", self._on_highlight, "Ctrl+Shift+H")
         self.act_link = add("link", self._on_link, "Ctrl+K")
         self.act_image = QAction(duotone_icon("image"), "", self)
         self.act_image.triggered.connect(lambda: self.visual_edit.insert_image_from_file())
@@ -4348,10 +5621,47 @@ class BrMarkWindow(QMainWindow):
         self.quit_action.triggered.connect(self.close)
         self.file_menu.addAction(self.quit_action)
 
+        # Menu Inserir (aba Visual)
+        self.insert_menu = menubar.addMenu("")
+        self.insert_menu.addAction(self.act_link)
+        self.insert_menu.addAction(self.act_image)
+        self.insert_menu.addSeparator()
+        self.act_footnote = QAction(QIcon.fromTheme("format-text-superscript"), "", self)
+        self.act_footnote.setShortcut(QKeySequence("Ctrl+Alt+F"))
+        self.act_footnote.triggered.connect(lambda: (self.visual_edit.insert_footnote(), self.visual_edit.setFocus()))
+        self.insert_menu.addAction(self.act_footnote)
+        self.act_formula = QAction(QIcon.fromTheme("draw-text", QIcon.fromTheme("insert-math-expression")), "", self)
+        self.act_formula.setShortcut(QKeySequence("Ctrl+M"))
+        self.act_formula.triggered.connect(lambda: (self.visual_edit.insert_formula(), self.visual_edit.setFocus()))
+        self.insert_menu.addAction(self.act_formula)
+        self.insert_menu.addSeparator()
+        self.act_abbreviations = QAction(QIcon.fromTheme("format-text-underline"), "", self)
+        self.act_abbreviations.triggered.connect(self.visual_edit.edit_abbreviations)
+        self.insert_menu.addAction(self.act_abbreviations)
+
         # Menu Tabela
         self.table_menu = menubar.addMenu("")
         self.table_menu.addAction(self.act_insert_table)
         self.table_menu.addAction(self.act_draw_table)
+        self.table_menu.addSeparator()
+        self.align_actions = {}
+        for kind in ("left", "center", "right"):
+            action = QAction(QIcon.fromTheme(f"format-justify-{kind}"), "", self)
+            action.triggered.connect(lambda _checked=False, k=kind: self._on_align_column(k))
+            self.table_menu.addAction(action)
+            self.align_actions[kind] = action
+
+        # Menu Exibir
+        self.view_menu = menubar.addMenu("")
+        self.sidebar_action = self.sidebar.toggleViewAction()
+        self.sidebar_action.setIcon(QIcon.fromTheme("sidebar-show", QIcon.fromTheme("view-split-left-right")))
+        self.sidebar_action.setShortcut(QKeySequence("Ctrl+Shift+L"))
+        self.view_menu.addAction(self.sidebar_action)
+        self.focus_action = QAction(QIcon.fromTheme("view-fullscreen"), "", self)
+        self.focus_action.setCheckable(True)
+        self.focus_action.setShortcut(QKeySequence("F8"))
+        self.focus_action.toggled.connect(self.set_focus_mode)
+        self.view_menu.addAction(self.focus_action)
 
         # Menu Sobre
         self.about_menu = menubar.addMenu("")
@@ -4359,12 +5669,283 @@ class BrMarkWindow(QMainWindow):
         self.about_action.triggered.connect(self.show_about)
         self.about_menu.addAction(self.about_action)
 
+    def _build_sidebar(self):
+        """Painel lateral (Exibir → Barra lateral): arquivos da pasta, busca
+        nos documentos e sumário do documento aberto."""
+        self.sidebar = QDockWidget(self)
+        self.sidebar.setObjectName("sidebar")
+        self.sidebar.setFeatures(QDockWidget.DockWidgetFeature.DockWidgetClosable)
+        self.sidebar.setAllowedAreas(Qt.DockWidgetArea.LeftDockWidgetArea | Qt.DockWidgetArea.RightDockWidgetArea)
+        self.sidebar_tabs = QTabWidget()
+        self.sidebar_tabs.setDocumentMode(True)
+        self.sidebar.setWidget(self.sidebar_tabs)
+        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.sidebar)
+        self.sidebar.hide()  # na primeira vez, fechado (como no Typora)
+
+        # Arquivos: a pasta do documento, só com documentos.
+        files = QWidget()
+        self.folder_up_button = QToolButton()
+        self.folder_up_button.setIcon(QIcon.fromTheme("go-up"))
+        self.folder_up_button.setAutoRaise(True)
+        self.folder_up_button.clicked.connect(
+            lambda: self.set_sidebar_folder(os.path.dirname(self.sidebar_folder))
+        )
+        self.folder_choose_button = QToolButton()
+        self.folder_choose_button.setIcon(QIcon.fromTheme("folder-open"))
+        self.folder_choose_button.setAutoRaise(True)
+        self.folder_choose_button.clicked.connect(self._choose_sidebar_folder)
+        self.folder_label = QLabel()
+        bar = QHBoxLayout()
+        bar.setContentsMargins(4, 2, 4, 2)
+        bar.addWidget(self.folder_label, 1)
+        bar.addWidget(self.folder_up_button)
+        bar.addWidget(self.folder_choose_button)
+        self.file_model = QFileSystemModel(self)
+        self.file_model.setNameFilters(DOCUMENT_PATTERNS)
+        self.file_model.setNameFilterDisables(False)  # esconde os outros arquivos
+        self.file_model.setFilter(QDir.Filter.AllDirs | QDir.Filter.Files | QDir.Filter.NoDotAndDotDot)
+        self.file_tree = QTreeView()
+        self.file_tree.setModel(self.file_model)
+        for column in range(1, self.file_model.columnCount()):
+            self.file_tree.hideColumn(column)
+        self.file_tree.setHeaderHidden(True)
+        self.file_tree.activated.connect(self._on_file_activated)
+        layout = QVBoxLayout(files)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addLayout(bar)
+        layout.addWidget(self.file_tree)
+        self.sidebar_tabs.addTab(files, "")
+
+        # Sumário: os títulos do documento (refeito logo depois de uma pausa).
+        self.outline_tree = QTreeWidget()
+        self.outline_tree.setHeaderHidden(True)
+        self.outline_tree.itemActivated.connect(self._on_outline_activated)
+        self.outline_tree.itemClicked.connect(self._on_outline_activated)
+        self.sidebar_tabs.addTab(self.outline_tree, "")
+        self._outline_timer = QTimer(self)
+        self._outline_timer.setSingleShot(True)
+        self._outline_timer.setInterval(400)
+        self._outline_timer.timeout.connect(self._update_outline)
+        for signal in (self.visual_edit.textChanged, self.markdown_edit.textChanged, self.tabs.currentChanged):
+            signal.connect(self._outline_timer.start)
+        self.sidebar_tabs.currentChanged.connect(self._outline_timer.start)
+
+        # Busca nos documentos da pasta.
+        search = QWidget()
+        self.search_edit = QLineEdit()
+        self.search_edit.setClearButtonEnabled(True)
+        self.search_status = QLabel()
+        self.search_status.setForegroundRole(QPalette.ColorRole.PlaceholderText)
+        self.search_results = QTreeWidget()
+        self.search_results.setHeaderHidden(True)
+        self.search_results.itemActivated.connect(self._on_search_result)
+        self.search_results.itemClicked.connect(self._on_search_result)
+        layout = QVBoxLayout(search)
+        layout.setContentsMargins(4, 4, 4, 0)
+        layout.addWidget(self.search_edit)
+        layout.addWidget(self.search_status)
+        layout.addWidget(self.search_results)
+        self.sidebar_tabs.addTab(search, "")
+        self._search_timer = QTimer(self)
+        self._search_timer.setSingleShot(True)
+        self._search_timer.setInterval(350)
+        self._search_timer.timeout.connect(self._start_search)
+        self.search_edit.textChanged.connect(self._search_timer.start)
+        self.search_edit.returnPressed.connect(self._start_search)
+        self._searches = []
+        self._search_generation = 0
+        self._search_counts = (0, 0)
+
+        folder = app_settings().value("sidebarFolder", "", type=str)
+        self.set_sidebar_folder(folder if os.path.isdir(folder) else os.path.expanduser("~"))
+
+    def set_sidebar_folder(self, folder):
+        folder = os.path.abspath(folder or os.path.expanduser("~"))
+        self.sidebar_folder = folder
+        self.file_model.setRootPath(folder)
+        self.file_tree.setRootIndex(self.file_model.index(folder))
+        self.folder_label.setText(os.path.basename(folder) or folder)
+        self.folder_label.setToolTip(folder)
+        self.folder_up_button.setEnabled(os.path.dirname(folder) != folder)
+        app_settings().setValue("sidebarFolder", folder)
+        if self.current_path:
+            self.file_tree.setCurrentIndex(self.file_model.index(self.current_path))
+
+    def _choose_sidebar_folder(self):
+        folder = QFileDialog.getExistingDirectory(self, self.tr("Choose Folder"), self.sidebar_folder)
+        if folder:
+            self.set_sidebar_folder(folder)
+
+    def _follow_document_folder(self, path):
+        """A árvore de arquivos acompanha o documento aberto."""
+        folder = os.path.dirname(os.path.abspath(path))
+        if not _is_inside(folder, self.sidebar_folder):
+            self.set_sidebar_folder(folder)
+        self.file_tree.setCurrentIndex(self.file_model.index(os.path.abspath(path)))
+
+    def open_document(self, path):
+        """Abre outro documento pelo painel (pergunta antes de descartar)."""
+        if self.current_path and os.path.abspath(path) == os.path.abspath(self.current_path):
+            return True
+        if not self.maybe_save(self.tr("Do you want to save before opening another document?")):
+            return False
+        return self.load_path(path)
+
+    def _on_file_activated(self, index):
+        path = self.file_model.filePath(index)
+        if os.path.isfile(path):
+            self.open_document(path)
+
+    def _update_outline(self):
+        if not self.sidebar.isVisible() or self.sidebar_tabs.currentWidget() is not self.outline_tree:
+            return
+        visual = self.tabs.currentIndex() == TAB_VISUAL
+        entries = (
+            outline_from_document(self.visual_edit.document())
+            if visual
+            else outline_from_markdown(self.markdown_edit.toPlainText())
+        )
+        self.outline_tree.clear()
+        stack = []  # (nível, item)
+        for level, title, number in entries:
+            while stack and stack[-1][0] >= level:
+                stack.pop()
+            item = QTreeWidgetItem([title])
+            item.setData(0, Qt.ItemDataRole.UserRole, number)
+            item.setToolTip(0, title)
+            (stack[-1][1].addChild(item) if stack else self.outline_tree.addTopLevelItem(item))
+            stack.append((level, item))
+        self.outline_tree.expandAll()
+        if not entries:
+            empty = QTreeWidgetItem([self.tr("No headings in this document")])
+            empty.setFlags(Qt.ItemFlag.NoItemFlags)
+            self.outline_tree.addTopLevelItem(empty)
+
+    def _on_outline_activated(self, item, _column=0):
+        number = item.data(0, Qt.ItemDataRole.UserRole)
+        if number is None:
+            return
+        if self.tabs.currentIndex() == TAB_VISUAL:
+            editor = self.visual_edit
+            block = editor.document().findBlockByNumber(number)
+            editor.setTextCursor(QTextCursor(block))
+            top = editor.document().documentLayout().blockBoundingRect(block).top()
+            editor.verticalScrollBar().setValue(int(top))
+        else:
+            editor = self.markdown_edit
+            block = editor.document().findBlockByNumber(number)
+            editor.setTextCursor(QTextCursor(block))
+            editor.verticalScrollBar().setValue(number)
+        editor.setFocus()
+
+    def _start_search(self):
+        self._search_timer.stop()
+        query = self.search_edit.text().strip()
+        for search in self._searches:
+            search.cancelled = True
+        self._search_generation += 1
+        self.search_results.clear()
+        self._search_counts = (0, 0)
+        if len(query) < 2:
+            self.search_status.setText("")
+            return
+        texts = {}
+        if self.current_path:
+            # O documento aberto entra com o texto atual (mesmo não salvo).
+            texts[os.path.abspath(self.current_path)] = self._current_markdown()
+        search = DocumentSearch(self._search_generation, self.sidebar_folder, query, texts, self)
+        search.found.connect(self._on_search_found)
+        search.finished.connect(lambda s=search: self._on_search_finished(s))
+        self._searches.append(search)
+        self.search_status.setText(self.tr("Searching…"))
+        search.start()
+
+    def _on_search_found(self, generation, path, matches):
+        if generation != self._search_generation:
+            return
+        query = self.search_edit.text().strip()
+        relative = os.path.relpath(path, self.sidebar_folder)
+        file_item = QTreeWidgetItem([relative])
+        file_item.setToolTip(0, path)
+        file_item.setIcon(0, QIcon.fromTheme("text-markdown", QIcon.fromTheme("text-x-generic")))
+        file_item.setData(0, Qt.ItemDataRole.UserRole, (path, 1, 0, query))
+        for number, text, occurrence in matches:
+            child = QTreeWidgetItem([f"{number}: {text}"])
+            child.setToolTip(0, text)
+            child.setData(0, Qt.ItemDataRole.UserRole, (path, number, occurrence, query))
+            file_item.addChild(child)
+        self.search_results.addTopLevelItem(file_item)
+        file_item.setExpanded(True)
+        files, total = self._search_counts
+        self._search_counts = (files + 1, total + len(matches))
+        self._show_search_counts()
+
+    def _on_search_finished(self, search):
+        if search in self._searches:
+            self._searches.remove(search)
+        if search.generation == self._search_generation and not search.cancelled:
+            self._show_search_counts()
+
+    def _show_search_counts(self):
+        files, total = self._search_counts
+        locale = QLocale(current_language())
+        if total:
+            self.search_status.setText(
+                self.tr("Results: {count} · Files: {files}").format(
+                    count=locale.toString(total), files=locale.toString(files)
+                )
+            )
+        else:
+            self.search_status.setText(self.tr("No results"))
+
+    def _on_search_result(self, item, _column=0):
+        data = item.data(0, Qt.ItemDataRole.UserRole)
+        if not data:
+            return
+        path, line, occurrence, query = data
+        if not self.open_document(path):
+            return
+        flags = QTextDocument.FindFlag(0)
+        if self.tabs.currentIndex() == TAB_VISUAL:
+            editor, found = self.visual_edit, QTextCursor()
+            cursor = QTextCursor(editor.document())
+            for _ in range(occurrence + 1):  # a mesma ocorrência do arquivo
+                cursor = editor.document().find(query, cursor, flags)
+                if cursor.isNull():
+                    break
+                found = cursor
+            if found.isNull():
+                found = editor.document().find(query, 0, flags)
+        else:
+            editor = self.markdown_edit
+            block = editor.document().findBlockByNumber(line - 1)
+            found = editor.document().find(query, block.position(), flags)
+        if not found.isNull():
+            editor.setTextCursor(found)
+            editor.ensureCursorVisible()
+        editor.setFocus()
+
     def _build_statusbar(self):
         # A barra de status mostra as dicas das ações e, no modo Desenhar
         # tabela, as instruções de uso.
         self.draw_hint = QLabel()
         self.statusBar().addWidget(self.draw_hint)
         self.draw_hint.hide()
+        # Contador de palavras, caracteres e tempo de leitura (ou da seleção),
+        # atualizado logo depois de uma pausa na digitação.
+        self.counter_label = QLabel()
+        self.statusBar().addPermanentWidget(self.counter_label)
+        self._counter_timer = QTimer(self)
+        self._counter_timer.setSingleShot(True)
+        self._counter_timer.setInterval(250)
+        self._counter_timer.timeout.connect(self._update_counter)
+        for signal in (
+            self.visual_edit.textChanged, self.visual_edit.selectionChanged,
+            self.markdown_edit.textChanged, self.markdown_edit.selectionChanged,
+            self.tabs.currentChanged,
+        ):
+            signal.connect(self._counter_timer.start)
 
     # ------------------------------------------------------------------ #
     # Idioma
@@ -4390,6 +5971,7 @@ class BrMarkWindow(QMainWindow):
         label(self.act_bold, self.tr("Bold"))
         label(self.act_italic, self.tr("Italic"))
         label(self.act_strike, self.tr("Strikethrough"))
+        label(self.act_highlight, self.tr("Highlight"))
         label(self.act_link, self.tr("Insert Link"))
         label(
             self.act_image,
@@ -4424,6 +6006,30 @@ class BrMarkWindow(QMainWindow):
             self.no_language_action.setText(self.tr("No translations found"))
         self.quit_action.setText(self.tr("&Quit"))
         self.table_menu.setTitle(self.tr("&Table"))
+        self.insert_menu.setTitle(self.tr("&Insert"))
+        label(self.act_footnote, self.tr("&Footnote"),
+              self.tr("Inserts a footnote number here and the note at the end of the document"))
+        label(self.act_formula, self.tr("F&ormula..."), self.tr("Inserts a LaTeX formula ($...$)"))
+        label(self.act_abbreviations, self.tr("A&bbreviations..."),
+              self.tr("Abbreviations of the document, explained when hovering the word"))
+        self.view_menu.setTitle(self.tr("&View"))
+        label(self.align_actions["left"], self.tr("Align Column &Left"))
+        label(self.align_actions["center"], self.tr("&Center Column"))
+        label(self.align_actions["right"], self.tr("Align Column &Right"))
+        label(self.sidebar_action, self.tr("&Sidebar"),
+              self.tr("Shows the files of the folder, search and the outline of the document"))
+        self.sidebar.setWindowTitle(plain_action_text(self.tr("&Sidebar")))
+        self.sidebar_tabs.setTabText(0, self.tr("Files"))
+        self.sidebar_tabs.setTabText(1, self.tr("Outline"))
+        self.sidebar_tabs.setTabText(2, self.tr("Search"))
+        self.folder_up_button.setToolTip(self.tr("Parent Folder"))
+        self.folder_choose_button.setToolTip(self.tr("Choose Folder..."))
+        self.search_edit.setPlaceholderText(self.tr("Search the documents of this folder"))
+        if self.search_edit.text().strip():
+            self._show_search_counts()
+        self._update_outline()
+        label(self.focus_action, self.tr("&Focus Mode"),
+              self.tr("Dims everything except the paragraph being edited"))
         self.about_menu.setTitle(self.tr("&About"))
         self.about_action.setText(self.tr("About {app}").format(app=APP_NAME))
 
@@ -4436,6 +6042,7 @@ class BrMarkWindow(QMainWindow):
             )
         )
         self.visual_edit.viewport().update()  # etiqueta "linguagem" dos blocos de código
+        self._update_counter()
         self._update_title()
 
     def set_language(self, code):
@@ -4527,17 +6134,42 @@ class BrMarkWindow(QMainWindow):
     def _html_to_markdown(self, html):
         """Converte o HTML do QTextEdit em Markdown, limpando metadados do Qt."""
         body = self._extract_body(html)
+        # Notas de rodapé e abreviações vão no fim do Markdown.
+        body, notes, references, abbreviations = split_document_extras(body)
         body = self._qt_styles_to_semantic(body)
         # Tabelas são convertidas à parte (o markdownify não preserva quebras
         # de linha nas células nem o alinhamento das colunas).
-        body, tables = extract_tables(body)
+        body, tables = extract_tables(body, {token: f"[^{label}]" for token, label in references.items()})
         markdown_text = BrMarkConverter().convert(body)
         for token, table_md in tables.items():
             markdown_text = markdown_text.replace(token, "\n\n" + table_md + "\n\n")
+        markdown_text += self._footnotes_markdown(notes) + abbreviations_markdown(abbreviations)
+        for token, label in references.items():
+            markdown_text = markdown_text.replace(token, f"[^{label}]")
         return self._sanitize_markdown(markdown_text)
 
+    def _footnotes_markdown(self, notes):
+        """[^rótulo]: texto — uma linha por nota (parágrafos extras recuados)."""
+        if not notes:
+            return ""
+        parts = []
+        for label, paragraphs in notes.items():
+            texts = [
+                BrMarkConverter().convert(self._qt_styles_to_semantic(paragraph)).strip()
+                for paragraph in paragraphs
+            ]
+            texts = [text for text in texts if text] or [""]
+            extra = "".join("\n\n    " + text.replace("\n", "\n    ") for text in texts[1:])
+            parts.append((f"[^{label}]: {texts[0]}{extra}", bool(extra)))
+        out = parts[0][0]
+        for (text, _), (_, previous_long) in zip(parts[1:], parts):
+            out += ("\n\n" if previous_long else "\n") + text
+        return "\n\n" + out + "\n"
+
     def _markdown_to_html(self, raw):
-        html_out = new_markdown().convert(raw)
+        md = new_markdown()
+        html_out = md.convert(raw)
+        abbreviations = markdown_abbreviations(md, raw)
         # Cabeçalhos de tabela: <th> -> <td>. O destaque do cabeçalho é
         # aplicado pelo editor; o <th> faria o Qt centralizar o texto, o que
         # seria salvo como alinhamento ":---:" que não existe no arquivo.
@@ -4549,8 +6181,10 @@ class BrMarkWindow(QMainWindow):
         # classes que o QTextEdit usa para exibir as caixas de seleção.
         html_out = _TASK_UNCHECKED_RE.sub(r'<li class="unchecked">\1', html_out)
         html_out = _TASK_CHECKED_RE.sub(r'<li class="checked">\1', html_out)
-        # Blocos de código: linguagem e limites de cada um (apply_code_marks).
-        return mark_code_blocks(html_out)
+        # Notas, definições e blocos de código: o que é cada parágrafo e onde
+        # cada bloco começa (apply_block_marks, apply_code_marks).
+        html_out = mark_code_blocks(mark_extended_blocks(html_out))
+        return html_out + abbreviations_comment(abbreviations)
 
     @staticmethod
     def _extract_body(html):
@@ -4587,7 +6221,10 @@ class BrMarkWindow(QMainWindow):
         # título ("C#") seria lido como fechamento opcional do título.
         for heading in soup.find_all(re.compile(r"^h[1-6]$")):
             for span in heading.find_all("span"):
-                span.unwrap()
+                if _HIGHLIGHT_STYLE_RE.search(span.get("style", "") or ""):
+                    span.name, span.attrs = "mark", {}  # o marca-texto não é implícito
+                else:
+                    span.unwrap()
             strings = [t for t in heading.find_all(string=True) if t.strip()]
             if strings and strings[-1].rstrip().endswith("#"):
                 strings[-1].replace_with(
@@ -4605,6 +6242,7 @@ class BrMarkWindow(QMainWindow):
             )
             is_italic = bool(re.search(r"font-style:\s*italic", style))
             is_strike = bool(re.search(r"text-decoration:[^;]*line-through", style))
+            is_mark = bool(_HIGHLIGHT_STYLE_RE.search(style))
             family = re.search(r"font-family:([^;]*)", style)
             is_code = (
                 bool(family)
@@ -4621,6 +6259,8 @@ class BrMarkWindow(QMainWindow):
                 tags.append("em")
             if is_strike:
                 tags.append("del")
+            if is_mark:
+                tags.append("mark")
 
             if not tags:
                 span.unwrap()
@@ -4631,6 +6271,19 @@ class BrMarkWindow(QMainWindow):
             node = span
             for tag in tags[1:]:
                 node = node.wrap(soup.new_tag(tag))
+
+        # O Qt exporta um <span> por trecho de formato igual: "==**a** b=="
+        # vira dois marca-textos vizinhos; eles voltam a ser um só.
+        for mark in soup.find_all("mark"):
+            if mark.parent is None:
+                continue
+            following = mark.next_sibling
+            while following is not None and getattr(following, "name", None) == "mark":
+                after = following.next_sibling
+                for child in list(following.contents):
+                    mark.append(child.extract())
+                following.decompose()
+                following = after
 
         # Parágrafos recuados pelo Qt (margin-left) -> citação (<blockquote>).
         for p in soup.find_all("p"):
@@ -4715,6 +6368,11 @@ class BrMarkWindow(QMainWindow):
         fmt.setFontStrikeOut(not cursor.charFormat().fontStrikeOut())
         self._merge_char_format(cursor, fmt)
 
+    def _on_highlight(self):
+        cursor = self.visual_edit.textCursor()
+        self.visual_edit.set_highlight(cursor, not is_highlight(cursor.charFormat()))
+        self.visual_edit.setFocus()
+
     def _merge_char_format(self, cursor, fmt):
         if not cursor.hasSelection():
             cursor.select(QTextCursor.SelectionType.WordUnderCursor)
@@ -4742,6 +6400,40 @@ class BrMarkWindow(QMainWindow):
         self.visual_edit.toggle_quote()
         self.visual_edit.setFocus()
 
+    def _on_align_column(self, alignment):
+        cursor = self.visual_edit.textCursor()
+        table = cursor.currentTable()
+        if table is not None:
+            self.visual_edit.align_column(table, table.cellAt(cursor).column(), alignment)
+            self.visual_edit.setFocus()
+
+    def set_focus_mode(self, enabled):
+        """Exibir → Modo foco (nas duas abas); a escolha fica salva."""
+        self.visual_edit.set_focus_mode(enabled)
+        self.markdown_edit.set_focus_mode(enabled)
+        if self.focus_action.isChecked() != bool(enabled):
+            self.focus_action.setChecked(bool(enabled))
+        settings = app_settings()
+        settings.setValue("focusMode", bool(enabled))
+
+    def _update_counter(self):
+        """Barra de status: palavras, caracteres e tempo de leitura da aba
+        atual; com texto selecionado, os da seleção."""
+        editor = self.visual_edit if self.tabs.currentIndex() == TAB_VISUAL else self.markdown_edit
+        locale = QLocale(current_language())
+        selected = editor.textCursor().selectedText()
+        words, characters = text_statistics(selected or editor.toPlainText())
+        parts = [
+            self.tr("Words: {count}").format(count=locale.toString(words)),
+            self.tr("Characters: {count}").format(count=locale.toString(characters)),
+        ]
+        if selected:
+            parts.insert(0, self.tr("Selection"))
+        elif words:
+            minutes = max(1, round(words / READING_WORDS_PER_MINUTE))
+            parts.append(self.tr("Reading time: {minutes} min").format(minutes=locale.toString(minutes)))
+        self.counter_label.setText("  ·  ".join(parts))
+
     def _on_code_block(self):
         self.visual_edit.make_code_block()
         self.visual_edit.setFocus()
@@ -4760,6 +6452,11 @@ class BrMarkWindow(QMainWindow):
             action.setEnabled(visual and not (in_table and action in self.block_actions))
         self.act_draw_table.setEnabled(visual)
         self.act_image.setEnabled(visual and not in_table)
+        for action in getattr(self, "align_actions", {}).values():  # o menu Tabela vem depois
+            action.setEnabled(in_table)
+        for name in ("act_footnote", "act_formula", "act_abbreviations"):
+            if hasattr(self, name):
+                getattr(self, name).setEnabled(visual)
 
     def _sync_format_state(self, *_):
         """Acende os botões cuja formatação está ativa sob o cursor."""
@@ -4779,6 +6476,7 @@ class BrMarkWindow(QMainWindow):
         )
         self.act_italic.setChecked(char_fmt.fontItalic())
         self.act_strike.setChecked(char_fmt.fontStrikeOut())
+        self.act_highlight.setChecked(is_highlight(char_fmt))
         self.act_link.setChecked(char_fmt.isAnchor())
         for level, action in self.act_headings.items():
             action.setChecked(heading == level)
@@ -4825,6 +6523,7 @@ class BrMarkWindow(QMainWindow):
             self.markdown_highlighter.rehighlight()
             self.visual_edit.code_highlighter.update_colors()
             self.visual_edit.code_highlighter.rehighlight()
+            self.visual_edit.refresh_formulas()
         finally:
             self._syncing = syncing
 
@@ -4848,6 +6547,8 @@ class BrMarkWindow(QMainWindow):
     # Menu Arquivo
     # ------------------------------------------------------------------ #
     def open_file(self):
+        if not self.maybe_save(self.tr("Do you want to save before opening another document?")):
+            return
         path, _ = QFileDialog.getOpenFileName(
             self,
             self.tr("Open Markdown File"),
@@ -4891,6 +6592,7 @@ class BrMarkWindow(QMainWindow):
             self._syncing = False
 
         self._mark_clean()
+        self._follow_document_folder(path)
         return True
 
     def save_file(self):
@@ -4917,6 +6619,7 @@ class BrMarkWindow(QMainWindow):
         self.visual_edit.base_dir = new_dir
         ok = self._write_markdown(path)
         self._update_title()
+        self._follow_document_folder(path)
         return ok
 
     def _copy_document_images(self, old_dir, new_dir):
@@ -5058,35 +6761,46 @@ class BrMarkWindow(QMainWindow):
     # ------------------------------------------------------------------ #
     # Proteção contra perda de dados
     # ------------------------------------------------------------------ #
-    def closeEvent(self, event):
-        """Ao fechar com alterações não salvas, oferece salvar/descartar."""
+    def maybe_save(self, question=None):
+        """Com alterações não salvas, oferece salvar/descartar.
+
+        Devolve True se pode seguir (salvou ou descartou) e False se o
+        usuário cancelou. Usado ao fechar e ao abrir outro documento.
+        """
         if not self._dirty:
-            event.accept()
-            return
+            return True
 
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Icon.Warning)
         box.setWindowTitle(self.tr("Unsaved changes"))
         box.setText(self.tr("The document has unsaved changes."))
-        box.setInformativeText(self.tr("Do you want to save before closing?"))
+        box.setInformativeText(question or self.tr("Do you want to save before closing?"))
 
         save_btn = box.addButton(self.tr("Save"), QMessageBox.ButtonRole.AcceptRole)
         save_as_btn = box.addButton(self.tr("Save As..."), QMessageBox.ButtonRole.AcceptRole)
         discard_btn = box.addButton(self.tr("Discard"), QMessageBox.ButtonRole.DestructiveRole)
-        cancel_btn = box.addButton(self.tr("Cancel"), QMessageBox.ButtonRole.RejectRole)
+        box.addButton(self.tr("Cancel"), QMessageBox.ButtonRole.RejectRole)
         box.setDefaultButton(save_btn)
         box.exec()
         clicked = box.clickedButton()
 
         if clicked is save_btn:
-            event.accept() if self.save_file() else event.ignore()
-        elif clicked is save_as_btn:
-            event.accept() if self.save_file_as() else event.ignore()
-        elif clicked is discard_btn:
-            event.accept()
-        else:
-            # Cancelar (ou fechar o diálogo): aborta o fechamento.
+            return bool(self.save_file())
+        if clicked is save_as_btn:
+            return bool(self.save_file_as())
+        # Descartar segue; Cancelar (ou fechar o diálogo) não.
+        return clicked is discard_btn
+
+    def closeEvent(self, event):
+        """Ao fechar com alterações não salvas, oferece salvar/descartar."""
+        if not self.maybe_save():
             event.ignore()
+            return
+        for search in list(self._searches):
+            search.cancelled = True
+            search.wait(2000)
+        app_settings().setValue("windowState", self.saveState())
+        event.accept()
 
 
 def load_app_icon():

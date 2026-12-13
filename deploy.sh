@@ -82,6 +82,8 @@ ensure_python_deps() {
     python3 -c "import bs4"        2>/dev/null || missing+=("beautifulsoup4")
     python3 -c "import markdownify" 2>/dev/null || missing+=("markdownify")
     python3 -c "import pygments"    2>/dev/null || missing+=("Pygments")
+    # ziamath desenha as fórmulas LaTeX (não há pacote no Debian: vem do pip).
+    python3 -c "import ziamath"     2>/dev/null || missing+=("ziamath")
 
     if [[ ${#missing[@]} -eq 0 ]]; then
         echo ">> Todas as dependências Python já estão presentes."
@@ -105,12 +107,15 @@ ensure_python_deps() {
         echo "ERRO: pip indisponível para instalar: ${missing[*]}" >&2
     fi
 
-    # Verificação final: a app não funciona sem estas importações. O Pygments
-    # é opcional (só as cores dos blocos de código): faltar só gera um aviso.
+    # Verificação final: a app não funciona sem estas importações. Pygments e
+    # ziamath são opcionais (cores do código, desenho das fórmulas): faltar
+    # só gera um aviso.
     if python3 -c "import PyQt6, markdown, bs4, markdownify" 2>/dev/null; then
         echo ">> Dependências Python OK."
         python3 -c "import pygments" 2>/dev/null \
             || echo "AVISO: Pygments ausente; os blocos de código ficarão sem cores." >&2
+        python3 -c "import ziamath" 2>/dev/null \
+            || echo "AVISO: ziamath ausente; as fórmulas aparecerão como código LaTeX." >&2
         return 0
     fi
     echo "ERRO: dependências ainda ausentes após a instalação:" >&2
